@@ -39,6 +39,8 @@ func init() {
 	servesnapshotsCmd.Flags().StringVarP(&flags.AppFlags, "app-flags", "f", "", "custom flags which are applied to the app binary start command. Example: --app-flags=\"--x-crisis-skip-assert-invariants,--iavl-disable-fastnode\"")
 
 	servesnapshotsCmd.Flags().BoolVarP(&flags.AutoSelectBinaryVersion, "auto-select-binary-version", "a", false, "if provided binary is cosmovisor KSYNC will automatically change the \"current\" symlink to the correct upgrade version")
+	servesnapshotsCmd.Flags().StringVar(&flags.UpgradeBinary, "upgrade-binary", "", "post-upgrade app binary used when crossing an on-chain upgrade height (e.g. v4 standalone after v3)")
+	servesnapshotsCmd.Flags().StringVar(&flags.UpgradeEngine, "upgrade-engine", "", "consensus engine to use after upgrade (default: CELESTIA-CORE-V38)")
 	servesnapshotsCmd.Flags().BoolVarP(&flags.Reset, "reset-all", "r", false, "reset this node's validator to genesis state")
 	servesnapshotsCmd.Flags().BoolVar(&flags.OptOut, "opt-out", false, "disable the collection of anonymous usage data")
 	servesnapshotsCmd.Flags().BoolVarP(&flags.Debug, "debug", "d", false, "run KSYNC in debug mode")

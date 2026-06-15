@@ -88,6 +88,10 @@ type Engine interface {
 	// before ApplyBlock
 	DoHandshake() error
 
+	// PrepareBlockExecutor initializes the block executor from local state
+	// without calling ABCI Info. Used when swapping app binaries at upgrade height.
+	PrepareBlockExecutor() error
+
 	// ApplyBlock takes a block at height n and n+1 and applies it against
 	// the cosmos app
 	ApplyBlock(rawBlock, nextRawBlock []byte) error

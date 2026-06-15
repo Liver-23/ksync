@@ -9,10 +9,10 @@ const (
 	RestEndpointKaon     = "https://api.kaon.kyve.network"
 	RestEndpointKorellia = "https://api.korellia.kyve.network"
 
-	RestEndpointArweave      = "https://bundles.services.kyve.network"
+	RestEndpointArweave      = "https://arweave.net"
 	RestEndpointBundlr       = "https://arweave.net"
-	RestEndpointKYVEStorage  = "https://bundles.services.kyve.network"
-	RestEndpointTurboStorage = "https://bundles.services.kyve.network"
+	RestEndpointKYVEStorage  = "https://storage.kyve.network"
+	RestEndpointTurboStorage = "https://arweave.net"
 )
 
 const (
@@ -24,6 +24,7 @@ const (
 const (
 	EngineTendermintV34   = "TENDERMINT-V34"
 	EngineCelestiaCoreV34 = "CELESTIA-CORE-V34"
+	EngineCelestiaCoreV38 = "CELESTIA-CORE-V38"
 	EngineCometBFTV37     = "COMETBFT-V37"
 	EngineCometBFTV38     = "COMETBFT-V38"
 )

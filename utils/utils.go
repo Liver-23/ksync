@@ -151,19 +151,34 @@ func ParseSnapshotFromKey(key string) (height int64, chunkIndex int64, err error
 	return
 }
 
-func IsUpgradeHeight(homePath string, height int64) bool {
+type UpgradeInfo struct {
+	Name   string `json:"name"`
+	Height int64  `json:"height"`
+}
+
+func ReadUpgradeInfo(homePath string) (UpgradeInfo, error) {
 	upgradeInfoPath := fmt.Sprintf("%s/data/upgrade-info.json", homePath)
 
-	upgradeInfo, err := os.ReadFile(upgradeInfoPath)
+	raw, err := os.ReadFile(upgradeInfoPath)
 	if err != nil {
-		return false
+		return UpgradeInfo{}, fmt.Errorf("failed to read upgrade-info.json: %w", err)
 	}
 
-	var upgrade struct {
-		Height int64 `json:"height"`
+	var upgrade UpgradeInfo
+	if err := json.Unmarshal(raw, &upgrade); err != nil {
+		return UpgradeInfo{}, fmt.Errorf("failed to parse upgrade-info.json: %w", err)
 	}
 
-	if err := json.Unmarshal(upgradeInfo, &upgrade); err != nil {
+	if upgrade.Height <= 0 {
+		return UpgradeInfo{}, fmt.Errorf("invalid upgrade height in upgrade-info.json")
+	}
+
+	return upgrade, nil
+}
+
+func IsUpgradeHeight(homePath string, height int64) bool {
+	upgrade, err := ReadUpgradeInfo(homePath)
+	if err != nil {
 		return false
 	}
 

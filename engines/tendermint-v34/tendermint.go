@@ -230,9 +230,13 @@ func (engine *Engine) DoHandshake() error {
 		return fmt.Errorf("error during handshake: %w", err)
 	}
 
-	state, err = engine.stateStore.Load()
+	return engine.PrepareBlockExecutor()
+}
+
+func (engine *Engine) PrepareBlockExecutor() error {
+	state, err := engine.stateStore.Load()
 	if err != nil {
-		return fmt.Errorf("failed to reload state: %w", err)
+		return fmt.Errorf("failed to load state: %w", err)
 	}
 
 	engine.state = state

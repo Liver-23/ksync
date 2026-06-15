@@ -76,36 +76,52 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 		case nextBlock := <-blockCh:
 			logger.Logger.Debug().Int64("height", block.Height).Int64("next_height", nextBlock.Height).Msg("applying blocks to engine")
 
+			snapshotInterval := int64(0)
+			if snapshotCollector != nil {
+				snapshotInterval = snapshotCollector.GetInterval()
+			}
+
+			if app.CanProactiveUpgrade() && !app.HasCompletedUpgradeSwap() && utils.IsUpgradeHeight(app.GetHomePath(), block.Height) {
+				if err := app.PrepareProactiveUpgrade(snapshotInterval); err != nil {
+					return fmt.Errorf("failed proactive upgrade swap at height %d: %w", block.Height, err)
+				}
+			}
+
 			if err := app.ConsensusEngine.ApplyBlock(block.Block, nextBlock.Block); err != nil {
-				// before we return we check if this is due to an upgrade, if we are running
-				// with cosmovisor, and it is indeed due to an upgrade we restart the binary
-				// and the cosmos app to apply it
-				if !app.IsCosmovisor() || !utils.IsUpgradeHeight(app.GetHomePath(), block.Height) {
+				if app.CanProactiveUpgrade() && utils.IsUpgradeHeight(app.GetHomePath(), block.Height) {
+					if err := app.PrepareProactiveUpgrade(snapshotInterval); err != nil {
+						return fmt.Errorf("failed reactive upgrade swap at height %d: %w", block.Height, err)
+					}
+
+					if err := app.ConsensusEngine.ApplyBlock(block.Block, nextBlock.Block); err != nil {
+						return fmt.Errorf("failed to apply block at upgrade height %d: %w", block.Height, err)
+					}
+				} else if !app.IsCosmovisor() || !utils.IsUpgradeHeight(app.GetHomePath(), block.Height) {
 					return fmt.Errorf("failed to apply block in engine: %w", err)
-				}
-
-				app.StopAll()
-
-				if err := app.LoadConsensusEngine(); err != nil {
-					return fmt.Errorf("failed to reload engine: %w", err)
-				}
-
-				if snapshotCollector != nil {
-					if err := app.StartAll(snapshotCollector.GetInterval()); err != nil {
-						return err
-					}
 				} else {
-					if err := app.StartAll(0); err != nil {
-						return err
+					app.StopAll()
+
+					if err := app.LoadConsensusEngine(); err != nil {
+						return fmt.Errorf("failed to reload engine: %w", err)
 					}
-				}
 
-				if err := app.ConsensusEngine.DoHandshake(); err != nil {
-					return fmt.Errorf("failed to do handshake: %w", err)
-				}
+					if snapshotCollector != nil {
+						if err := app.StartAll(snapshotCollector.GetInterval()); err != nil {
+							return err
+						}
+					} else {
+						if err := app.StartAll(0); err != nil {
+							return err
+						}
+					}
 
-				block = nextBlock
-				continue
+					if err := app.ConsensusEngine.DoHandshake(); err != nil {
+						return fmt.Errorf("failed to do handshake: %w", err)
+					}
+
+					block = nextBlock
+					continue
+				}
 			}
 
 			if snapshotCollector != nil {

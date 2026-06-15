@@ -23,6 +23,8 @@ var (
 	AppFlags                string
 	AppLogs                 bool
 	AutoSelectBinaryVersion bool
+	UpgradeBinary           string
+	UpgradeEngine           string
 	Reset                   bool
 	KeepAddrBook            bool
 	OptOut                  bool
