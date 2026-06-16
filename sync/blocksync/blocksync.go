@@ -41,7 +41,7 @@ func Start() error {
 		return err
 	}
 
-	if err := app.AutoSelectBinaryVersion(continuationHeight); err != nil {
+	if err := app.PrepareForContinuation(continuationHeight); err != nil {
 		return fmt.Errorf("failed to auto select binary version: %w", err)
 	}
 

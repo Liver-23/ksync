@@ -64,6 +64,7 @@ KSYNC is a fast, efficient synchronization tool that enables blockchain node ope
 - [Available Commands](#available-commands)
 - [Usage Examples](#usage-examples)
 - [Configuration](#configuration)
+- [Celestia upgrades](docs/celestia-upgrades.md)
 
 **For Developers:**
 - [Architecture](#architecture)

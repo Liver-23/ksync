@@ -54,8 +54,8 @@ func Start() error {
 		return err
 	}
 
-	if err := app.AutoSelectBinaryVersion(snapshotHeight); err != nil {
-		return fmt.Errorf("failed to auto select binary version: %w", err)
+	if err := app.PrepareForStateSync(snapshotHeight); err != nil {
+		return fmt.Errorf("failed to prepare state-sync: %w", err)
 	}
 
 	if err := app.StartAll(0); err != nil {
@@ -66,6 +66,10 @@ func Start() error {
 
 	if err := StartStateSyncExecutor(app, snapshotCollector, snapshotHeight); err != nil {
 		return fmt.Errorf("failed to start state-sync executor: %w", err)
+	}
+
+	if err := app.CompleteStateSync(0); err != nil {
+		return fmt.Errorf("failed to complete state-sync: %w", err)
 	}
 
 	logger.Logger.Info().Str("duration", metrics.GetSyncDuration().String()).Msgf("successfully finished state-sync by applying snapshot at height %d", snapshotHeight)

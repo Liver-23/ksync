@@ -15,13 +15,18 @@ func StartStateSyncExecutor(app *app.CosmosApp, snapshotCollector types.Snapshot
 		return fmt.Errorf("snapshot collector can't be nil")
 	}
 
-	appHeight, err := app.ConsensusEngine.GetAppHeight()
-	if err != nil {
-		return fmt.Errorf("failed to get height from cosmos app: %w", err)
-	}
+	// Do not run DoHandshake before state-sync: InitChain initializes module stores
+	// (e.g. icahost) and breaks multistore snapshot restore on the final chunk.
+	// After --reset-all the app height is known to be zero.
+	if !app.IsReset() {
+		appHeight, err := app.ConsensusEngine.GetAppHeight()
+		if err != nil {
+			return fmt.Errorf("failed to get height from cosmos app: %w", err)
+		}
 
-	if appHeight > 0 {
-		return fmt.Errorf("app height %d is not zero, please reset with \"ksync reset-all\" or run the command with \"--reset-all\"", appHeight)
+		if appHeight > 0 {
+			return fmt.Errorf("app height %d is not zero, please reset with \"ksync reset-all\" or run the command with \"--reset-all\"", appHeight)
+		}
 	}
 
 	bundleId, err := snapshotCollector.FindSnapshotBundleIdForHeight(snapshotHeight)

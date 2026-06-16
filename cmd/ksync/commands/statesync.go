@@ -10,7 +10,7 @@ import (
 
 func init() {
 	stateSyncCmd.Flags().StringVarP(&flags.BinaryPath, "binary", "b", "", "binary path to the cosmos app")
-	if err := blockSyncCmd.MarkFlagRequired("binary"); err != nil {
+	if err := stateSyncCmd.MarkFlagRequired("binary"); err != nil {
 		panic(fmt.Errorf("flag 'binary' should be required: %w", err))
 	}
 
@@ -28,6 +28,8 @@ func init() {
 	stateSyncCmd.Flags().Int64VarP(&flags.TargetHeight, "target-height", "t", 0, "snapshot height, if not specified it will use the latest available snapshot height")
 
 	stateSyncCmd.Flags().BoolVarP(&flags.AutoSelectBinaryVersion, "auto-select-binary-version", "a", false, "if provided binary is cosmovisor KSYNC will automatically change the \"current\" symlink to the correct upgrade version")
+	stateSyncCmd.Flags().StringVar(&flags.UpgradeBinary, "upgrade-binary", "", "post-upgrade app binary (only used when restoring snapshots at or after the upgrade height)")
+	stateSyncCmd.Flags().StringVar(&flags.UpgradeEngine, "upgrade-engine", "", "consensus engine override for state-sync (auto-detected from --upgrade-binary when not set)")
 	stateSyncCmd.Flags().BoolVarP(&flags.Reset, "reset-all", "r", false, "reset this node's validator to genesis state")
 	stateSyncCmd.Flags().BoolVar(&flags.OptOut, "opt-out", false, "disable the collection of anonymous usage data")
 	stateSyncCmd.Flags().BoolVarP(&flags.Debug, "debug", "d", false, "run KSYNC in debug mode")

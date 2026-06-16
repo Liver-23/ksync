@@ -32,7 +32,7 @@ func init() {
 
 	blockSyncCmd.Flags().BoolVarP(&flags.AutoSelectBinaryVersion, "auto-select-binary-version", "a", false, "if provided binary is cosmovisor KSYNC will automatically change the \"current\" symlink to the correct upgrade version")
 	blockSyncCmd.Flags().StringVar(&flags.UpgradeBinary, "upgrade-binary", "", "post-upgrade app binary used when crossing an on-chain upgrade height (e.g. v4 standalone after v3)")
-	blockSyncCmd.Flags().StringVar(&flags.UpgradeEngine, "upgrade-engine", "", "consensus engine to use after upgrade (default: CELESTIA-CORE-V38)")
+	blockSyncCmd.Flags().StringVar(&flags.UpgradeEngine, "upgrade-engine", "", "consensus engine override for post-upgrade (auto-detected from --upgrade-binary when not set)")
 	blockSyncCmd.Flags().BoolVarP(&flags.Reset, "reset-all", "r", false, "reset this node's validator to genesis state")
 	blockSyncCmd.Flags().BoolVar(&flags.OptOut, "opt-out", false, "disable the collection of anonymous usage data")
 	blockSyncCmd.Flags().BoolVarP(&flags.Debug, "debug", "d", false, "run KSYNC in debug mode")

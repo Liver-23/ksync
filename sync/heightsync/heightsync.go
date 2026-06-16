@@ -78,19 +78,37 @@ func Start() error {
 		return err
 	}
 
-	if err := app.AutoSelectBinaryVersion(continuationHeight); err != nil {
+	if canApplySnapshot {
+		if err := app.PrepareForStateSync(snapshotHeight); err != nil {
+			return fmt.Errorf("failed to prepare state-sync: %w", err)
+		}
+	} else if err := app.PrepareForContinuation(continuationHeight); err != nil {
 		return fmt.Errorf("failed to auto select binary version: %w", err)
 	}
 
-	if err := app.StartAll(0); err != nil {
-		return fmt.Errorf("failed to start app: %w", err)
+	if canApplySnapshot {
+		if err := app.StartAll(0); err != nil {
+			return fmt.Errorf("failed to start app: %w", err)
+		}
+
+		if err := statesync.StartStateSyncExecutor(app, snapshotCollector, snapshotHeight); err != nil {
+			return fmt.Errorf("failed to start state-sync executor: %w", err)
+		}
+
+		if err := app.CompleteStateSync(0); err != nil {
+			return fmt.Errorf("failed to complete state-sync: %w", err)
+		}
+	} else {
+		if err := app.StartAll(0); err != nil {
+			return fmt.Errorf("failed to start app: %w", err)
+		}
 	}
 
 	defer app.StopAll()
 
-	if canApplySnapshot {
-		if err := statesync.StartStateSyncExecutor(app, snapshotCollector, snapshotHeight); err != nil {
-			return fmt.Errorf("failed to start state-sync executor: %w", err)
+	if canApplyBlocks {
+		if err := app.PrepareForContinuation(continuationHeight); err != nil {
+			return fmt.Errorf("failed to auto select binary version: %w", err)
 		}
 	}
 

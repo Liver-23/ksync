@@ -10,7 +10,7 @@ import (
 
 func init() {
 	heightSyncCmd.Flags().StringVarP(&flags.BinaryPath, "binary", "b", "", "binary path to the cosmos app")
-	if err := blockSyncCmd.MarkFlagRequired("binary"); err != nil {
+	if err := heightSyncCmd.MarkFlagRequired("binary"); err != nil {
 		panic(fmt.Errorf("flag 'binary' should be required: %w", err))
 	}
 
@@ -29,8 +29,8 @@ func init() {
 	heightSyncCmd.Flags().Int64VarP(&flags.TargetHeight, "target-height", "t", 0, "target height (including), if not specified it will sync to the latest available block height")
 
 	heightSyncCmd.Flags().BoolVarP(&flags.AutoSelectBinaryVersion, "auto-select-binary-version", "a", false, "if provided binary is cosmovisor KSYNC will automatically change the \"current\" symlink to the correct upgrade version")
-	heightSyncCmd.Flags().StringVar(&flags.UpgradeBinary, "upgrade-binary", "", "post-upgrade app binary used when crossing an on-chain upgrade height (e.g. v4 standalone after v3)")
-	heightSyncCmd.Flags().StringVar(&flags.UpgradeEngine, "upgrade-engine", "", "consensus engine to use after upgrade (default: CELESTIA-CORE-V38)")
+	heightSyncCmd.Flags().StringVar(&flags.UpgradeBinary, "upgrade-binary", "", "post-upgrade app binary (used for block-sync after upgrade and for post-upgrade snapshot restore)")
+	heightSyncCmd.Flags().StringVar(&flags.UpgradeEngine, "upgrade-engine", "", "consensus engine override for post-upgrade and state-sync (auto-detected from --upgrade-binary when not set)")
 	heightSyncCmd.Flags().BoolVarP(&flags.Reset, "reset-all", "r", false, "reset this node's validator to genesis state")
 	heightSyncCmd.Flags().BoolVar(&flags.OptOut, "opt-out", false, "disable the collection of anonymous usage data")
 	heightSyncCmd.Flags().BoolVarP(&flags.Debug, "debug", "d", false, "run KSYNC in debug mode")

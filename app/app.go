@@ -24,11 +24,13 @@ import (
 
 type CosmosApp struct {
 	binaryPath      string
+	blockSyncBinaryPath string
 	isCosmovisor    bool
 	isStoryProtocol bool
 	homePath        string
 	chainRest       string
 	upgradeSwapped  bool
+	usingUpgradeBinary bool
 
 	cmd *exec.Cmd
 
@@ -147,6 +149,56 @@ func (app *CosmosApp) AutoSelectBinaryVersion(height int64) error {
 	return app.LoadConsensusEngine()
 }
 
+// PrepareForContinuation selects the correct app binary when resuming block-sync.
+// If the next block to apply is at or past the upgrade height, --upgrade-binary is used
+// automatically so a manual restart with a different --binary is not required.
+func (app *CosmosApp) PrepareForContinuation(continuationHeight int64) error {
+	if err := app.AutoSelectBinaryVersion(continuationHeight); err != nil {
+		return err
+	}
+
+	if flags.UpgradeBinary == "" {
+		return nil
+	}
+
+	upgrade, err := utils.ReadUpgradeInfo(app.homePath)
+	if err != nil {
+		return nil
+	}
+
+	if continuationHeight < upgrade.Height {
+		return nil
+	}
+
+	upgradeResolved, err := exec.LookPath(flags.UpgradeBinary)
+	if err != nil {
+		return fmt.Errorf("failed to resolve --upgrade-binary: %w", err)
+	}
+
+	if app.binaryPath == upgradeResolved {
+		app.upgradeSwapped = true
+		return nil
+	}
+
+	logger.Logger.Info().Msgf(
+		"resuming past upgrade %q at height %d, using --upgrade-binary for block-sync from height %d",
+		upgrade.Name,
+		upgrade.Height,
+		continuationHeight,
+	)
+
+	if err := app.applyBinaryPath(upgradeResolved); err != nil {
+		return fmt.Errorf("failed to apply upgrade binary: %w", err)
+	}
+
+	if err := app.loadConsensusEngineWithOverride(flags.UpgradeEngine); err != nil {
+		return fmt.Errorf("failed to load post-upgrade consensus engine: %w", err)
+	}
+
+	app.upgradeSwapped = true
+	return nil
+}
+
 func (app *CosmosApp) HasCompletedUpgradeSwap() bool {
 	return app.upgradeSwapped
 }
@@ -187,19 +239,9 @@ func (app *CosmosApp) PrepareProactiveUpgrade(snapshotInterval int64) error {
 		return err
 	}
 
-	previousEngine := flags.Engine
-	if flags.UpgradeEngine != "" {
-		flags.Engine = flags.UpgradeEngine
-	} else {
-		flags.Engine = utils.EngineCelestiaCoreV38
-	}
-
-	if err := app.LoadConsensusEngine(); err != nil {
-		flags.Engine = previousEngine
+	if err := app.loadConsensusEngineWithOverride(flags.UpgradeEngine); err != nil {
 		return fmt.Errorf("failed to load post-upgrade consensus engine: %w", err)
 	}
-
-	flags.Engine = previousEngine
 
 	if err := app.StartAll(snapshotInterval); err != nil {
 		return fmt.Errorf("failed to start post-upgrade app: %w", err)
@@ -512,16 +554,15 @@ func (app *CosmosApp) StopBinary() {
 }
 
 func (app *CosmosApp) LoadBinaryPath() error {
-	binaryPath, err := exec.LookPath(flags.BinaryPath)
-	if err != nil {
+	if err := app.applyBinaryPath(flags.BinaryPath); err != nil {
 		return err
 	}
 
-	app.binaryPath = binaryPath
-	app.isCosmovisor = strings.HasSuffix(binaryPath, "cosmovisor")
-	app.isStoryProtocol = strings.HasSuffix(binaryPath, "storyd")
+	app.blockSyncBinaryPath = app.binaryPath
+	app.isCosmovisor = strings.HasSuffix(app.binaryPath, "cosmovisor")
+	app.isStoryProtocol = strings.HasSuffix(app.binaryPath, "storyd")
 
-	logger.Logger.Info().Msgf("loaded cosmos app at path \"%s\" from app binary", binaryPath)
+	logger.Logger.Info().Msgf("loaded cosmos app at path \"%s\" from app binary", app.binaryPath)
 	return nil
 }
 
@@ -726,6 +767,21 @@ func (app *CosmosApp) LoadConsensusEngine() error {
 
 	logger.Logger.Info().Msgf("loaded consensus engine \"%s\" from app binary", app.ConsensusEngine.GetName())
 	return nil
+}
+
+// loadConsensusEngineWithOverride loads the engine for the current binary.
+// When explicitEngine is empty, the engine is auto-detected from version --long.
+func (app *CosmosApp) loadConsensusEngineWithOverride(explicitEngine string) error {
+	previousEngine := flags.Engine
+	if explicitEngine != "" {
+		flags.Engine = explicitEngine
+	} else {
+		flags.Engine = ""
+	}
+
+	err := app.LoadConsensusEngine()
+	flags.Engine = previousEngine
+	return err
 }
 
 func (app *CosmosApp) getLDLibraryPath() string {
