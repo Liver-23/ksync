@@ -11,6 +11,37 @@ Guide for syncing Celestia on KYVE (`kyve-1`) across on-chain app upgrades (e.g.
 
 Consensus engine for the post-upgrade binary is **auto-detected** from `version --long` (Celestia forks resolve to `CELESTIA-CORE-V38`). Override only if needed with `--upgrade-engine`.
 
+## Build KSYNC
+
+Celestia upgrade support is on branch `feat/celestia-v4-upgrade-support`. Build from source:
+
+```bash
+git clone https://github.com/Liver-23/ksync.git
+cd ksync
+git checkout feat/celestia-v4-upgrade-support
+
+go mod download
+make build
+```
+
+Install the binary:
+
+```bash
+cp build/ksync ~/go/bin/ksync
+```
+
+Or build directly with Go:
+
+```bash
+go build -o ~/go/bin/ksync ./cmd/ksync/
+```
+
+Verify:
+
+```bash
+~/go/bin/ksync version
+```
+
 ## `upgrade-info.json` (required)
 
 KSYNC reads `$HOME/data/upgrade-info.json` to know **when** to swap binaries.
