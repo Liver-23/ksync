@@ -302,17 +302,6 @@ func (engine *Engine) ApplyBlock(rawBlock, nextRawBlock []byte) error {
 	// store block
 	engine.blockStore.SaveBlock(block, blockParts, nextBlock.LastCommit)
 
-	// Celestia-app validates the data square in ProcessProposal (PFB layout, share
-	// commitments, data root). Validators always run this before FinalizeBlock; KSYNC
-	// block-sync must mirror that or DA-heavy blocks can execute with wrong app hash.
-	accepted, err := engine.blockExecutor.ProcessProposal(block, engine.state)
-	if err != nil {
-		return fmt.Errorf("ProcessProposal failed at height %d: %w", block.Height, err)
-	}
-	if !accepted {
-		return fmt.Errorf("ProcessProposal rejected block at height %d", block.Height)
-	}
-
 	// execute block against app (celestia-core requires lastCommit for DA validation)
 	state, err := engine.blockExecutor.ApplyBlock(engine.state, blockId, block, nextBlock.LastCommit)
 	if err != nil {

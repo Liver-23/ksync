@@ -49,10 +49,8 @@ func GetStateDBs(config *Config) (dbm.DB, state.Store, error) {
 		return nil, nil, err
 	}
 
-	// Always persist finalize-block responses for Celestia sync/debugging.
-	// config.toml often sets discard_abci_responses=true, which hides per-tx gas/code.
 	stateStore := state.NewStore(stateDB, sm.StoreOptions{
-		DiscardABCIResponses: false,
+		DiscardABCIResponses: config.Storage.DiscardABCIResponses,
 	})
 
 	return stateDB, stateStore, nil
