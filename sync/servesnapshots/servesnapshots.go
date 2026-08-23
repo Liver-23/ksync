@@ -112,12 +112,6 @@ func Start() error {
 	defer app.StopAll()
 
 	if canApplyBlocks {
-		if err := app.PrepareForContinuation(continuationHeight); err != nil {
-			return fmt.Errorf("failed to auto select binary version: %w", err)
-		}
-	}
-
-	if canApplyBlocks {
 		// TODO: dydx needs restart here (and in height-sync), other chains too?
 		if app.Genesis.GetChainId() == "dydx-mainnet-1" {
 			if err := app.RestartAll(snapshotCollector.GetInterval()); err != nil {

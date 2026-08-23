@@ -405,6 +405,15 @@ func (engine *Engine) GetHeight() int64 {
 	return height
 }
 
+func (engine *Engine) GetChainAppVersion() (uint64, error) {
+	state, err := engine.stateStore.Load()
+	if err != nil {
+		return 0, fmt.Errorf("failed to load state: %w", err)
+	}
+
+	return state.Version.Consensus.App, nil
+}
+
 func (engine *Engine) GetBaseHeight() int64 {
 	return engine.blockStore.Base()
 }

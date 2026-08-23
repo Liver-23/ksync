@@ -32,7 +32,7 @@ func (app *CosmosApp) PrepareForStateSync(snapshotHeight int64) error {
 		return fmt.Errorf("failed to apply upgrade binary for state-sync: %w", err)
 	}
 
-	if err := app.loadConsensusEngineWithOverride(flags.UpgradeEngine); err != nil {
+	if err := app.loadConsensusEngineForUpgrade(); err != nil {
 		return fmt.Errorf("failed to load upgrade consensus engine for state-sync: %w", err)
 	}
 

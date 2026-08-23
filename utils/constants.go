@@ -25,6 +25,7 @@ const (
 	EngineTendermintV34   = "TENDERMINT-V34"
 	EngineCelestiaCoreV34 = "CELESTIA-CORE-V34"
 	EngineCelestiaCoreV38 = "CELESTIA-CORE-V38"
+	EngineCelestiaCoreV39 = "CELESTIA-CORE-V39"
 	EngineCometBFTV37     = "COMETBFT-V37"
 	EngineCometBFTV38     = "COMETBFT-V38"
 )

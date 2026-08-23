@@ -6,6 +6,7 @@ import (
 	"github.com/KYVENetwork/ksync/app/source"
 	"github.com/KYVENetwork/ksync/engines/celestia-core-v34"
 	celestia_core_v38 "github.com/KYVENetwork/ksync/engines/celestia-core-v38"
+	celestia_core_v39 "github.com/KYVENetwork/ksync/engines/celestia-core-v39"
 	"github.com/KYVENetwork/ksync/engines/cometbft-v37"
 	"github.com/KYVENetwork/ksync/engines/cometbft-v38"
 	"github.com/KYVENetwork/ksync/engines/tendermint-v34"
@@ -161,12 +162,13 @@ func (app *CosmosApp) PrepareForContinuation(continuationHeight int64) error {
 		return nil
 	}
 
-	upgrade, err := utils.ReadUpgradeInfo(app.homePath)
+	useUpgrade, reason, err := app.shouldUseUpgradeBinaryForContinuation(continuationHeight)
 	if err != nil {
-		return nil
+		return err
 	}
 
-	if continuationHeight < upgrade.Height {
+	if !useUpgrade {
+		app.logContinuationBinaryDecision(continuationHeight, false, reason)
 		return nil
 	}
 
@@ -176,14 +178,29 @@ func (app *CosmosApp) PrepareForContinuation(continuationHeight int64) error {
 	}
 
 	if app.binaryPath == upgradeResolved {
+		if err := app.loadConsensusEngineForUpgrade(); err != nil {
+			return fmt.Errorf("failed to load post-upgrade consensus engine: %w", err)
+		}
+
 		app.upgradeSwapped = true
+		logger.Logger.Info().Msgf(
+			"continuation using --upgrade-binary %q with engine %s (%s, from height %d)",
+			app.binaryPath,
+			app.ConsensusEngine.GetName(),
+			reason,
+			continuationHeight,
+		)
 		return nil
 	}
 
+	previousBinary := app.binaryPath
+	previousEngine := app.ConsensusEngine.GetName()
+
 	logger.Logger.Info().Msgf(
-		"resuming past upgrade %q at height %d, using --upgrade-binary for block-sync from height %d",
-		upgrade.Name,
-		upgrade.Height,
+		"continuation switching app binary: %q (%s) -> --upgrade-binary (%s, from height %d)",
+		previousBinary,
+		previousEngine,
+		reason,
 		continuationHeight,
 	)
 
@@ -191,12 +208,117 @@ func (app *CosmosApp) PrepareForContinuation(continuationHeight int64) error {
 		return fmt.Errorf("failed to apply upgrade binary: %w", err)
 	}
 
-	if err := app.loadConsensusEngineWithOverride(flags.UpgradeEngine); err != nil {
+	if err := app.loadConsensusEngineForUpgrade(); err != nil {
 		return fmt.Errorf("failed to load post-upgrade consensus engine: %w", err)
 	}
 
 	app.upgradeSwapped = true
+	logger.Logger.Info().Msgf(
+		"continuation swap completed, now using %q with engine %s",
+		app.binaryPath,
+		app.ConsensusEngine.GetName(),
+	)
 	return nil
+}
+
+func (app *CosmosApp) shouldUseUpgradeBinaryForContinuation(continuationHeight int64) (bool, string, error) {
+	upgrade, upgradeErr := utils.ReadUpgradeInfo(app.homePath)
+	if upgradeErr == nil && continuationHeight >= upgrade.Height {
+		return true, fmt.Sprintf("%q at height %d", upgrade.Name, upgrade.Height), nil
+	}
+
+	// upgrade-info.json tracks the *next* cosmovisor upgrade (e.g. v8 @ 10960600).
+	// When resuming between upgrades (e.g. v6 era at 8665000), detect from the chain.
+	height := app.ConsensusEngine.GetHeight()
+	if height == 0 {
+		return false, "", nil
+	}
+
+	chainAppVersion, err := app.ConsensusEngine.GetChainAppVersion()
+	if err != nil {
+		return false, "", fmt.Errorf("failed to read chain app version: %w", err)
+	}
+
+	binaryMajor, ok := utils.InferCosmovisorAppMajor(app.binaryPath)
+	if !ok {
+		upgradeMajor, upgradeOK := utils.InferCosmovisorAppMajor(flags.UpgradeBinary)
+		if !upgradeOK {
+			return false, "", fmt.Errorf(
+				"cannot infer app major from --binary %q (use a cosmovisor upgrades/vN/ path)",
+				app.binaryPath,
+			)
+		}
+
+		if chainAppVersion >= upgradeMajor {
+			return true, fmt.Sprintf(
+				"chain app version %d at height %d is at or past --upgrade-binary era (v%d)",
+				chainAppVersion,
+				height,
+				upgradeMajor,
+			), nil
+		}
+
+		return false, fmt.Sprintf(
+			"chain app version %d at height %d is below --upgrade-binary era (v%d)",
+			chainAppVersion,
+			height,
+			upgradeMajor,
+		), nil
+	}
+
+	if chainAppVersion > binaryMajor {
+		return true, fmt.Sprintf(
+			"chain app version %d at height %d exceeds --binary era (v%d)",
+			chainAppVersion,
+			height,
+			binaryMajor,
+		), nil
+	}
+
+	return false, fmt.Sprintf(
+		"chain app version %d at height %d matches --binary era (v%d)",
+		chainAppVersion,
+		height,
+		binaryMajor,
+	), nil
+}
+
+func (app *CosmosApp) logContinuationBinaryDecision(continuationHeight int64, useUpgrade bool, reason string) {
+	height := app.ConsensusEngine.GetHeight()
+	chainAppVersion, err := app.ConsensusEngine.GetChainAppVersion()
+	if err != nil {
+		logger.Logger.Info().Msgf(
+			"continuation binary decision at height %d: use --binary %q (%s)",
+			continuationHeight,
+			app.binaryPath,
+			reason,
+		)
+		return
+	}
+
+	binaryMajor, ok := utils.InferCosmovisorAppMajor(app.binaryPath)
+	if !ok {
+		binaryMajor = 0
+	}
+
+	upgradeInfo := "unavailable"
+	if upgrade, err := utils.ReadUpgradeInfo(app.homePath); err == nil {
+		upgradeInfo = fmt.Sprintf("%q@%d", upgrade.Name, upgrade.Height)
+	}
+
+	if useUpgrade {
+		return
+	}
+
+	logger.Logger.Info().Msgf(
+		"continuation keeping --binary %q (store height %d, chain app version %d, --binary era v%d, next upgrade-info %s; %s)",
+		app.binaryPath,
+		height,
+		chainAppVersion,
+		binaryMajor,
+		upgradeInfo,
+		reason,
+	)
 }
 
 func (app *CosmosApp) HasCompletedUpgradeSwap() bool {
@@ -239,7 +361,7 @@ func (app *CosmosApp) PrepareProactiveUpgrade(snapshotInterval int64) error {
 		return err
 	}
 
-	if err := app.loadConsensusEngineWithOverride(flags.UpgradeEngine); err != nil {
+	if err := app.loadConsensusEngineForUpgrade(); err != nil {
 		return fmt.Errorf("failed to load post-upgrade consensus engine: %w", err)
 	}
 
@@ -449,7 +571,7 @@ func (app *CosmosApp) StartBinary(snapshotInterval int64) error {
 		cmd.Stderr = os.Stderr
 	}
 
-	logger.Logger.Info().Msg("starting cosmos app from provided binary")
+	logger.Logger.Info().Msgf("starting cosmos app %q", app.binaryPath)
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start cosmos app: %w", err)
@@ -502,7 +624,7 @@ func (app *CosmosApp) StartBinaryP2P() error {
 		cmd.Stderr = os.Stderr
 	}
 
-	logger.Logger.Info().Msg("starting cosmos app from provided binary in p2p mode")
+	logger.Logger.Info().Msgf("starting cosmos app %q in p2p mode", app.binaryPath)
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start cosmos app: %w", err)
@@ -562,7 +684,7 @@ func (app *CosmosApp) LoadBinaryPath() error {
 	app.isCosmovisor = strings.HasSuffix(app.binaryPath, "cosmovisor")
 	app.isStoryProtocol = strings.HasSuffix(app.binaryPath, "storyd")
 
-	logger.Logger.Info().Msgf("loaded cosmos app at path \"%s\" from app binary", app.binaryPath)
+	logger.Logger.Info().Msgf("loaded app binary %q", app.binaryPath)
 	return nil
 }
 
@@ -659,15 +781,26 @@ func (app *CosmosApp) LoadConsensusEngine() error {
 		return nil
 	}
 
-	// we first try to detect the engine by checking the build dependencies
-	// in the "version --long" command. If we don't find anything there we check
-	// the "tendermint version" command. We prefer to detect it with the build
-	// dependencies because only there we can distinguish between tendermint-v34
-	// and the celestia-core engine fork
-	cmd := exec.Command(app.binaryPath)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("LD_LIBRARY_PATH=%s", app.getLDLibraryPath()))
+	out, err := app.runVersionLong(app.binaryPath)
+	if err != nil {
+		return err
+	}
 
-	if app.isCosmovisor {
+	engine, err := app.engineFromVersionLong(out, app.binaryPath, flags.Engine)
+	if err != nil {
+		return err
+	}
+
+	app.ConsensusEngine = engine
+	logger.Logger.Info().Msgf("loaded consensus engine %q", app.ConsensusEngine.GetName())
+	return nil
+}
+
+func (app *CosmosApp) runVersionLong(binaryPath string) ([]byte, error) {
+	cmd := exec.Command(binaryPath)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("LD_LIBRARY_PATH=%s", app.getLDLibraryPathForBinary(binaryPath)))
+
+	if strings.HasSuffix(binaryPath, "cosmovisor") {
 		cmd.Args = append(cmd.Args, "run")
 		cmd.Env = append(cmd.Env, "COSMOVISOR_DISABLE_LOGS=true")
 
@@ -680,93 +813,175 @@ func (app *CosmosApp) LoadConsensusEngine() error {
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("failed to get output of binary: %w", err)
+		return nil, fmt.Errorf("failed to get output of binary %q: %w", binaryPath, err)
 	}
 
-	app.ConsensusEngine, err = func() (types.Engine, error) {
-		if flags.Engine != "" {
-			switch strings.ToUpper(flags.Engine) {
-			case utils.EngineCelestiaCoreV34:
-				return celestia_core_v34.NewEngine(app.homePath)
-			case utils.EngineCelestiaCoreV38, "CELESTIA-CORE", "CELESTIA":
-				return celestia_core_v38.NewEngine(app.homePath)
-			case utils.EngineCometBFTV37, "COMETBFT37":
-				return cometbft_v37.NewEngine(app.homePath)
-			case utils.EngineCometBFTV38, "COMETBFT38", "COMETBFT":
-				return cometbft_v38.NewEngine(app.homePath)
-			case utils.EngineTendermintV34, "TENDERMINT":
-				return tendermint_v34.NewEngine(app.homePath)
-			default:
-				return nil, fmt.Errorf("unknown engine %q", flags.Engine)
-			}
-		}
+	return out, nil
+}
 
-		// Prefer cometbft over tendermint: celestia-app v4 lists a legacy tendermint
-		// replace for v0.34 even though the active consensus is cometbft v0.38.
-		for _, engine := range []string{"github.com/cometbft/cometbft@v", "github.com/tendermint/tendermint@v"} {
-			for _, line := range strings.Split(string(out), "\n") {
-				if strings.Contains(line, fmt.Sprintf("- %s", engine)) {
-					dependency := strings.Split(strings.ReplaceAll(strings.Split(line, " => ")[len(strings.Split(line, " => "))-1], "- ", ""), "@v")
-
-					if strings.Contains(dependency[1], "0.34.") && strings.Contains(dependency[0], "celestia-core") {
-						return celestia_core_v34.NewEngine(app.homePath)
-					} else if strings.Contains(dependency[1], "0.34.") {
-						return tendermint_v34.NewEngine(app.homePath)
-					} else if strings.Contains(dependency[1], "0.37.") {
-						return cometbft_v37.NewEngine(app.homePath)
-					} else if strings.Contains(dependency[1], "0.38.") && (strings.Contains(line, "celestia-core") || strings.Contains(line, "celestiaorg")) {
-						return celestia_core_v38.NewEngine(app.homePath)
-					} else if strings.Contains(dependency[1], "0.38.") {
-						return cometbft_v38.NewEngine(app.homePath)
-					} else {
-						return nil, fmt.Errorf("failed to find engine in binary dependencies")
-					}
-				}
-			}
-		}
-
-		cmd = exec.Command(app.binaryPath)
-		cmd.Env = append(os.Environ(), fmt.Sprintf("LD_LIBRARY_PATH=%s", app.getLDLibraryPath()))
-
-		if app.isCosmovisor {
-			cmd.Args = append(cmd.Args, "run")
-			cmd.Env = append(cmd.Env, "COSMOVISOR_DISABLE_LOGS=true")
-		}
-
-		cmd.Args = append(cmd.Args, "tendermint", "version")
-
-		out, err = cmd.CombinedOutput()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get output of binary: %w", err)
-		}
-
-		for _, engine := range []string{"tendermint", "Tendermint", "CometBFT"} {
-			for _, line := range strings.Split(string(out), "\n") {
-				if strings.Contains(line, engine) {
-					version := strings.Split(line, ": ")[1]
-
-					if strings.Contains(version, "0.34.") {
-						return tendermint_v34.NewEngine(app.homePath)
-					} else if strings.Contains(version, "0.37.") {
-						return cometbft_v37.NewEngine(app.homePath)
-					} else if strings.Contains(version, "0.38.") {
-						return cometbft_v38.NewEngine(app.homePath)
-					} else {
-						return nil, fmt.Errorf("failed to find engine in binary dependencies")
-					}
-				}
-			}
-		}
-
-		return nil, fmt.Errorf("failed to find engine in binary dependencies")
-	}()
-
+func (app *CosmosApp) detectEngineFromBinary(binaryPath string) (string, error) {
+	out, err := app.runVersionLong(binaryPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	logger.Logger.Info().Msgf("loaded consensus engine \"%s\" from app binary", app.ConsensusEngine.GetName())
-	return nil
+	name, err := app.detectEngineNameFromVersionLong(out)
+	if err == nil {
+		return name, nil
+	}
+
+	return app.detectEngineNameFromTendermintVersion(binaryPath)
+}
+
+func (app *CosmosApp) detectEngineNameFromVersionLong(out []byte) (string, error) {
+	// Prefer cometbft over tendermint: celestia-app v4 lists a legacy tendermint
+	// replace for v0.34 even though the active consensus is cometbft v0.38.
+	for _, engine := range []string{"github.com/cometbft/cometbft@v", "github.com/tendermint/tendermint@v"} {
+		for _, line := range strings.Split(string(out), "\n") {
+			if !strings.Contains(line, fmt.Sprintf("- %s", engine)) {
+				continue
+			}
+
+			dependency := strings.Split(strings.ReplaceAll(strings.Split(line, " => ")[len(strings.Split(line, " => "))-1], "- ", ""), "@v")
+			if len(dependency) < 2 {
+				continue
+			}
+
+			version := dependency[1]
+			isCelestia := strings.Contains(line, "celestia-core") || strings.Contains(line, "celestiaorg")
+
+			switch {
+			case strings.Contains(version, "0.34.") && strings.Contains(dependency[0], "celestia-core"):
+				return utils.EngineCelestiaCoreV34, nil
+			case strings.Contains(version, "0.34."):
+				return utils.EngineTendermintV34, nil
+			case strings.Contains(version, "0.37."):
+				return utils.EngineCometBFTV37, nil
+			case strings.Contains(version, "0.39.") && isCelestia:
+				return utils.EngineCelestiaCoreV39, nil
+			case strings.Contains(version, "0.38.") && isCelestia:
+				return utils.EngineCelestiaCoreV38, nil
+			case strings.Contains(version, "0.38."):
+				return utils.EngineCometBFTV38, nil
+			default:
+				return "", fmt.Errorf("failed to find engine in binary dependencies")
+			}
+		}
+	}
+
+	return "", fmt.Errorf("failed to find engine in binary dependencies")
+}
+
+func (app *CosmosApp) detectEngineNameFromTendermintVersion(binaryPath string) (string, error) {
+	cmd := exec.Command(binaryPath)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("LD_LIBRARY_PATH=%s", app.getLDLibraryPathForBinary(binaryPath)))
+
+	if strings.HasSuffix(binaryPath, "cosmovisor") {
+		cmd.Args = append(cmd.Args, "run")
+		cmd.Env = append(cmd.Env, "COSMOVISOR_DISABLE_LOGS=true")
+	}
+
+	cmd.Args = append(cmd.Args, "tendermint", "version")
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("failed to get output of binary %q: %w", binaryPath, err)
+	}
+
+	for _, engine := range []string{"tendermint", "Tendermint", "CometBFT"} {
+		for _, line := range strings.Split(string(out), "\n") {
+			if !strings.Contains(line, engine) {
+				continue
+			}
+
+			version := strings.Split(line, ": ")[1]
+
+			switch {
+			case strings.Contains(version, "0.34."):
+				return utils.EngineTendermintV34, nil
+			case strings.Contains(version, "0.37."):
+				return utils.EngineCometBFTV37, nil
+			case strings.Contains(version, "0.38."):
+				return utils.EngineCometBFTV38, nil
+			default:
+				return "", fmt.Errorf("failed to find engine in binary dependencies")
+			}
+		}
+	}
+
+	return "", fmt.Errorf("failed to find engine in binary dependencies")
+}
+
+func (app *CosmosApp) engineFromVersionLong(out []byte, binaryPath, explicitEngine string) (types.Engine, error) {
+	if explicitEngine != "" {
+		return app.newEngineByName(explicitEngine)
+	}
+
+	name, err := app.detectEngineNameFromVersionLong(out)
+	if err == nil {
+		return app.newEngineByName(name)
+	}
+
+	name, err = app.detectEngineNameFromTendermintVersion(binaryPath)
+	if err != nil {
+		return nil, err
+	}
+
+	return app.newEngineByName(name)
+}
+
+func (app *CosmosApp) newEngineByName(name string) (types.Engine, error) {
+	switch strings.ToUpper(name) {
+	case utils.EngineCelestiaCoreV34:
+		return celestia_core_v34.NewEngine(app.homePath)
+	case utils.EngineCelestiaCoreV38, "CELESTIA-CORE", "CELESTIA":
+		return celestia_core_v38.NewEngine(app.homePath)
+	case utils.EngineCelestiaCoreV39:
+		return celestia_core_v39.NewEngine(app.homePath)
+	case utils.EngineCometBFTV37, "COMETBFT37":
+		return cometbft_v37.NewEngine(app.homePath)
+	case utils.EngineCometBFTV38, "COMETBFT38", "COMETBFT":
+		return cometbft_v38.NewEngine(app.homePath)
+	case utils.EngineTendermintV34, "TENDERMINT":
+		return tendermint_v34.NewEngine(app.homePath)
+	default:
+		return nil, fmt.Errorf("unknown engine %q", name)
+	}
+}
+
+// loadConsensusEngineForUpgrade loads the post-upgrade engine by inspecting
+// --upgrade-binary. When --upgrade-engine is set it must match the detected engine.
+func (app *CosmosApp) loadConsensusEngineForUpgrade() error {
+	if flags.UpgradeBinary == "" {
+		return app.loadConsensusEngineWithOverride(flags.UpgradeEngine)
+	}
+
+	resolved, err := exec.LookPath(flags.UpgradeBinary)
+	if err != nil {
+		return fmt.Errorf("failed to resolve --upgrade-binary: %w", err)
+	}
+
+	detected, err := app.detectEngineFromBinary(resolved)
+	if err != nil {
+		return fmt.Errorf("failed to detect engine from --upgrade-binary %q: %w", resolved, err)
+	}
+
+	engineToUse := detected
+	if flags.UpgradeEngine != "" {
+		explicit := strings.ToUpper(flags.UpgradeEngine)
+		if explicit != detected {
+			return fmt.Errorf(
+				"--upgrade-engine %q does not match engine %q detected from --upgrade-binary",
+				explicit,
+				detected,
+			)
+		}
+		engineToUse = explicit
+	} else {
+		logger.Logger.Info().Msgf("auto-detected upgrade engine %q from --upgrade-binary", detected)
+	}
+
+	return app.loadConsensusEngineWithOverride(engineToUse)
 }
 
 // loadConsensusEngineWithOverride loads the engine for the current binary.
@@ -784,8 +999,8 @@ func (app *CosmosApp) loadConsensusEngineWithOverride(explicitEngine string) err
 	return err
 }
 
-func (app *CosmosApp) getLDLibraryPath() string {
-	if app.isCosmovisor {
+func (app *CosmosApp) getLDLibraryPathForBinary(binaryPath string) string {
+	if strings.HasSuffix(binaryPath, "cosmovisor") {
 		upgradeFolder, err := os.Readlink(fmt.Sprintf("%s/cosmovisor/current", app.homePath))
 		if err != nil {
 			return ""
@@ -794,11 +1009,15 @@ func (app *CosmosApp) getLDLibraryPath() string {
 		return fmt.Sprintf("%s/bin", upgradeFolder)
 	}
 
-	path := strings.Split(app.binaryPath, "/")
+	path := strings.Split(binaryPath, "/")
 	if len(path) == 0 {
 		result, _ := os.Getwd()
 		return result
 	}
 
 	return strings.Join(path[:len(path)-1], "/")
+}
+
+func (app *CosmosApp) getLDLibraryPath() string {
+	return app.getLDLibraryPathForBinary(app.binaryPath)
 }

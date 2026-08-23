@@ -185,6 +185,31 @@ func IsUpgradeHeight(homePath string, height int64) bool {
 	return upgrade.Height == height
 }
 
+// InferCosmovisorAppMajor extracts the Celestia app major version from a cosmovisor
+// upgrade path (e.g. .../upgrades/v6/bin/celestia-appd -> 6).
+func InferCosmovisorAppMajor(binaryPath string) (uint64, bool) {
+	parts := strings.Split(binaryPath, "/")
+	for i, part := range parts {
+		if part != "upgrades" || i+1 >= len(parts) {
+			continue
+		}
+
+		name := parts[i+1]
+		if !strings.HasPrefix(name, "v") {
+			continue
+		}
+
+		major, err := strconv.ParseUint(strings.TrimPrefix(name, "v"), 10, 64)
+		if err != nil {
+			continue
+		}
+
+		return major, true
+	}
+
+	return 0, false
+}
+
 func GetUserConfirmationInput() (bool, error) {
 	startTime := time.Now()
 	answer := ""

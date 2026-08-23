@@ -1,4 +1,4 @@
-GO_VERSION := $(shell go version | cut -c 14- | cut -d' ' -f1 | cut -d'.' -f1,2)
+GO_VERSION := $(shell go version | cut -c 14- | cut -d' ' -f1)
 
 ###############################################################################
 ###                                  Build                                  ###
@@ -19,6 +19,7 @@ test:
 ###############################################################################
 
 ensure_version:
-ifneq ($(GO_VERSION),1.22)
-	$(error ❌  Please run Go v1.22.x..)
-endif
+	@go version | grep -Eq 'go1\.(2[6-9]|[3-9][0-9])\.[0-9]+' || { \
+		echo "❌  Please run Go v1.26+ (found: $$(go version); go.mod requires >= 1.26.2 for CELESTIA-CORE-V39)"; \
+		exit 1; \
+	}

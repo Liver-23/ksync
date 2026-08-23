@@ -103,6 +103,9 @@ type Engine interface {
 	// GetHeight gets the latest height stored in the blockstore.db
 	GetHeight() int64
 
+	// GetChainAppVersion returns the app protocol version from local state.
+	GetChainAppVersion() (uint64, error)
+
 	// GetBaseHeight gets the earliest height stored in the blockstore.db
 	GetBaseHeight() int64
 

@@ -9,7 +9,11 @@ Guide for syncing Celestia on KYVE (`kyve-1`) across on-chain app upgrades (e.g.
 - **`data/upgrade-info.json`** in the node home (see below)
 - **Standalone binaries** — do not use the Celestia multiplexer with KSYNC (`--with-tendermint=false` is always passed by KSYNC)
 
-Consensus engine for the post-upgrade binary is **auto-detected** from `version --long` (Celestia forks resolve to `CELESTIA-CORE-V38`). Override only if needed with `--upgrade-engine`.
+Consensus engine for the post-upgrade binary is **auto-detected** from `--upgrade-binary` (`version --long`):
+- celestia-core `0.38.*` → `CELESTIA-CORE-V38` (app v4–v5)
+- celestia-core `0.39.*` → `CELESTIA-CORE-V39` (app v6+)
+
+`--upgrade-engine` is optional; if set it must match the detected engine (mismatches fail fast).
 
 ## Celestia mainnet app versions and upgrade heights
 
@@ -111,7 +115,7 @@ echo '{"name":"v4","time":"0001-01-01T00:00:00Z","height":6680340}' \
 
 1. **State-sync** — uses `--binary` if snapshot height &lt; upgrade height; `--upgrade-binary` if snapshot height ≥ upgrade height.
 2. **Block-sync** — uses `--binary` until the upgrade block; swaps to `--upgrade-binary` at `upgrade-info.json` height (in-process, no restart).
-3. **Resume after restart** — if the node is already past the upgrade height, selects `--upgrade-binary` on startup (`PrepareForContinuation`).
+3. **Resume after restart** — if the node is already past the upgrade height, selects `--upgrade-binary` on startup (`PrepareForContinuation`). Also handles the case where `upgrade-info.json` already points at a *later* upgrade (e.g. v8 @ 10960600) but the chain is in an intermediate era (e.g. v6 @ 8665000): the last block header `app` version is checked against the `--binary` cosmovisor path.
 
 ## Recommended: one-shot sync
 
@@ -140,6 +144,8 @@ Expected logs:
 - `using --binary for state-sync at height … (pre-upgrade snapshot)`
 - `proactive upgrade swap for "v4" at height 6680340`
 - `proactive upgrade swap completed, now using … with engine CELESTIA-CORE-V38`
+  (or `CELESTIA-CORE-V39` when `--upgrade-binary` is app v6+)
+- `auto-detected upgrade engine "CELESTIA-CORE-V39" from --upgrade-binary` (when crossing into v6/v8)
 
 ## Multi-step workflow
 
