@@ -44,6 +44,10 @@ func init() {
 	servesnapshotsCmd.Flags().BoolVarP(&flags.Debug, "debug", "d", false, "run KSYNC in debug mode")
 	servesnapshotsCmd.Flags().BoolVarP(&flags.AppLogs, "app-logs", "l", false, "show logs from cosmos app")
 
+	servesnapshotsCmd.Flags().BoolVar(&flags.AutoRestart, "auto-restart", true, "automatically restart block-sync on retriable bundle download errors")
+	servesnapshotsCmd.Flags().IntVar(&flags.MaxRetries, "max-retries", 10, "max retries per bundle download when checksum or storage fetch fails")
+	servesnapshotsCmd.Flags().IntVar(&flags.MaxRestarts, "max-restarts", 0, "max block-sync restarts on retriable errors, 0 = unlimited")
+
 	// deprecated flags
 	servesnapshotsCmd.Flags().StringVarP(&flags.Engine, "engine", "e", "", "")
 	_ = servesnapshotsCmd.Flags().MarkDeprecated("engine", "engine is detected automatically")

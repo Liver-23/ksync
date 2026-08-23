@@ -37,4 +37,7 @@ var (
 	Source string
 	// RegistryUrl is deprecated
 	RegistryUrl string
+	MaxRetries              int
+	AutoRestart             bool
+	MaxRestarts             int
 )
