@@ -8,12 +8,13 @@ import (
 	"github.com/KYVENetwork/ksync/metrics"
 	"github.com/KYVENetwork/ksync/types"
 	"github.com/KYVENetwork/ksync/utils"
+	"math"
 	"time"
 )
 
-var (
-	blockCh = make(chan *types.BlockItem, utils.BlockBuffer)
-	errorCh = make(chan error)
+const (
+	waitPollInterval   = 10 * time.Second
+	maxRestartDelaySec = 300
 )
 
 func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollector, snapshotCollector types.SnapshotCollector) error {
@@ -25,15 +26,6 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 		return fmt.Errorf("failed to bootstrap cosmos app: %w", err)
 	}
 
-	continuationHeight := app.GetContinuationHeight()
-
-	go blockCollector.StreamBlocks(blockCh, errorCh, continuationHeight, flags.TargetHeight)
-
-	appHeight, err := app.ConsensusEngine.GetAppHeight()
-	if err != nil {
-		return fmt.Errorf("failed to get height from cosmos app: %w", err)
-	}
-
 	if err := app.ConsensusEngine.DoHandshake(); err != nil {
 		return fmt.Errorf("failed to do handshake: %w", err)
 	}
@@ -42,11 +34,53 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 		go app.ConsensusEngine.StartRPCServer(flags.RpcServerPort)
 	}
 
+	appHeight, err := app.ConsensusEngine.GetAppHeight()
+	if err != nil {
+		return fmt.Errorf("failed to get height from cosmos app: %w", err)
+	}
+
+	autoRestart := flags.AutoRestart && snapshotCollector != nil
+
+	for attempt := 0; ; attempt++ {
+		err := runBlockSyncLoop(app, blockCollector, snapshotCollector, appHeight)
+		if err == nil {
+			return nil
+		}
+
+		if !autoRestart || !utils.IsRetriableBundleError(utils.UnwrapRetriableBundleError(err)) {
+			return err
+		}
+
+		if flags.MaxRestarts > 0 && attempt >= flags.MaxRestarts {
+			return fmt.Errorf("block-sync exceeded max restarts (%d): %w", flags.MaxRestarts, err)
+		}
+
+		continuationHeight := app.GetContinuationHeight()
+		delaySec := math.Min(math.Pow(2, float64(attempt)), maxRestartDelaySec)
+
+		logger.Logger.Warn().Err(err).Int64("continuation_height", continuationHeight).
+			Int("attempt", attempt+1).Int("delay_sec", int(delaySec)).
+			Msg("retriable bundle error, restarting block sync")
+
+		time.Sleep(time.Duration(delaySec) * time.Second)
+
+		if err := app.ConsensusEngine.DoHandshake(); err != nil {
+			return fmt.Errorf("failed to do handshake after restart: %w", err)
+		}
+	}
+}
+
+func runBlockSyncLoop(app *app.CosmosApp, blockCollector types.BlockCollector, snapshotCollector types.SnapshotCollector, appHeight int64) error {
+	blockCh := make(chan *types.BlockItem, utils.BlockBuffer)
+	errorCh := make(chan error, 1)
+
+	continuationHeight := app.GetContinuationHeight()
+	go blockCollector.StreamBlocks(blockCh, errorCh, continuationHeight, flags.TargetHeight)
+
 	snapshotPoolHeight := int64(0)
 
-	// if KSYNC has already fetched 3 * snapshot_interval ahead of the snapshot pool we wait
-	// in order to not bloat the KSYNC process
 	if snapshotCollector != nil && !flags.SkipWaiting {
+		var err error
 		snapshotPoolHeight, err = snapshotCollector.GetCurrentHeight()
 		if err != nil {
 			return fmt.Errorf("failed to get snapshot pool height: %w", err)
@@ -57,9 +91,10 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 		}
 
 		for continuationHeight > snapshotPoolHeight+(utils.SnapshotPruningAheadFactor*snapshotCollector.GetInterval()) {
-			time.Sleep(10 * time.Second)
+			if err := sleepOrCollectorError(errorCh, waitPollInterval); err != nil {
+				return err
+			}
 
-			// refresh snapshot pool height
 			snapshotPoolHeight, err = snapshotCollector.GetCurrentHeight()
 			if err != nil {
 				return fmt.Errorf("failed to get snapshot pool height: %w", err)
@@ -67,7 +102,10 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 		}
 	}
 
-	block := <-blockCh
+	block, err := receiveBlockOrCollectorError(blockCh, errorCh)
+	if err != nil {
+		return err
+	}
 
 	for {
 		select {
@@ -109,10 +147,8 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 						if err := app.StartAll(snapshotCollector.GetInterval()); err != nil {
 							return err
 						}
-					} else {
-						if err := app.StartAll(0); err != nil {
-							return err
-						}
+					} else if err := app.StartAll(0); err != nil {
+						return err
 					}
 
 					if err := app.ConsensusEngine.DoHandshake(); err != nil {
@@ -125,10 +161,7 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 			}
 
 			if snapshotCollector != nil {
-				// prune unused blocks for serve-snapshots
 				if flags.Pruning && block.Height%utils.PruningInterval == 0 {
-					// Because we sync 3 * snapshot_interval ahead we keep the latest
-					// 6 * snapshot_interval blocks and prune everything before that
 					pruneFromHeight := app.ConsensusEngine.GetBaseHeight()
 					pruneToHeight := app.ConsensusEngine.GetHeight() - (utils.SnapshotPruningWindowFactor * snapshotCollector.GetInterval())
 
@@ -143,10 +176,6 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 					}
 				}
 
-				// wait until snapshot got created if we are on the snapshot interval,
-				// else if KSYNC moves to fast the snapshot can not be properly written
-				// to disk. We check if the initial app height is smaller than the current
-				// applied height since in this case the app has not created the snapshot yet.
 				if block.Height%snapshotCollector.GetInterval() == 0 && appHeight < block.Height {
 					for {
 						logger.Logger.Info().Msg(fmt.Sprintf("waiting until snapshot at height %d is created by cosmos app", block.Height))
@@ -156,34 +185,35 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 							return fmt.Errorf("failed to check if snapshot is available at height %d: %w", block.Height, err)
 						}
 
-						if !found {
-							logger.Logger.Info().Msg(fmt.Sprintf("snapshot at height %d was not created yet. Waiting ...", block.Height))
-							time.Sleep(10 * time.Second)
-							continue
+						if found {
+							logger.Logger.Info().Msg(fmt.Sprintf("snapshot at height %d was successfully created. Continuing ...", block.Height))
+							break
 						}
 
-						logger.Logger.Info().Msg(fmt.Sprintf("snapshot at height %d was successfully created. Continuing ...", block.Height))
-						break
+						logger.Logger.Info().Msg(fmt.Sprintf("snapshot at height %d was not created yet. Waiting ...", block.Height))
+						if err := sleepOrCollectorError(errorCh, waitPollInterval); err != nil {
+							return err
+						}
 					}
 
-					// refresh snapshot pool height here, because we don't want to fetch this on every block
+					var err error
 					snapshotPoolHeight, err = snapshotCollector.GetCurrentHeight()
 					if err != nil {
 						return fmt.Errorf("failed to get snapshot pool height: %w", err)
 					}
 				}
 
-				// if KSYNC has already fetched 3 * snapshot_interval ahead of the snapshot pool we wait
-				// in order to not bloat the KSYNC process. If skipWaiting is true we sync as far as possible
 				if !flags.SkipWaiting {
-					// only log this message once
 					if nextBlock.Height > snapshotPoolHeight+(utils.SnapshotPruningAheadFactor*snapshotCollector.GetInterval()) {
 						logger.Logger.Info().Msg("synced too far ahead of snapshot pool. Waiting for snapshot pool to produce new bundles")
 					}
 
 					for nextBlock.Height > snapshotPoolHeight+(utils.SnapshotPruningAheadFactor*snapshotCollector.GetInterval()) {
-						time.Sleep(10 * time.Second)
+						if err := sleepOrCollectorError(errorCh, waitPollInterval); err != nil {
+							return err
+						}
 
+						var err error
 						snapshotPoolHeight, err = snapshotCollector.GetCurrentHeight()
 						if err != nil {
 							return fmt.Errorf("failed to get snapshot pool height: %w", err)
@@ -194,12 +224,29 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 
 			metrics.SetLatestHeight(block.Height)
 
-			// stop with block execution if we have reached our target height
 			if flags.TargetHeight > 0 && block.Height >= flags.TargetHeight {
 				return nil
 			}
 
 			block = nextBlock
 		}
+	}
+}
+
+func sleepOrCollectorError(errorCh <-chan error, duration time.Duration) error {
+	select {
+	case err := <-errorCh:
+		return fmt.Errorf("error in block collector: %w", err)
+	case <-time.After(duration):
+		return nil
+	}
+}
+
+func receiveBlockOrCollectorError(blockCh <-chan *types.BlockItem, errorCh <-chan error) (*types.BlockItem, error) {
+	select {
+	case err := <-errorCh:
+		return nil, fmt.Errorf("error in block collector: %w", err)
+	case block := <-blockCh:
+		return block, nil
 	}
 }

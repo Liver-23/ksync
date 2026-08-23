@@ -9,7 +9,13 @@ import (
 	"github.com/KYVENetwork/ksync/metrics"
 	"github.com/KYVENetwork/ksync/sync/blocksync"
 	"github.com/KYVENetwork/ksync/sync/statesync"
+	"github.com/KYVENetwork/ksync/types"
+	"github.com/KYVENetwork/ksync/utils"
+	"math"
+	"time"
 )
+
+const maxRestartDelaySec = 300
 
 func Start() error {
 	logger.Logger.Info().Msg("starting serve-snapshots")
@@ -96,8 +102,8 @@ func Start() error {
 			return fmt.Errorf("failed to start app: %w", err)
 		}
 
-		if err := statesync.StartStateSyncExecutor(app, snapshotCollector, snapshotHeight); err != nil {
-			return fmt.Errorf("failed to start state-sync executor: %w", err)
+		if err := startStateSyncWithRecovery(app, snapshotCollector, snapshotHeight); err != nil {
+			return err
 		}
 
 		if err := app.CompleteStateSync(snapshotCollector.GetInterval()); err != nil {
@@ -128,4 +134,39 @@ func Start() error {
 
 	logger.Logger.Info().Str("duration", metrics.GetSyncDuration().String()).Msgf("successfully finished serve-snapshots")
 	return nil
+}
+
+func startStateSyncWithRecovery(app *app.CosmosApp, snapshotCollector types.SnapshotCollector, snapshotHeight int64) error {
+	if !flags.AutoRestart {
+		if err := statesync.StartStateSyncExecutor(app, snapshotCollector, snapshotHeight); err != nil {
+			return fmt.Errorf("failed to start state-sync executor: %w", err)
+		}
+		return nil
+	}
+
+	for attempt := 0; ; attempt++ {
+		err := statesync.StartStateSyncExecutor(app, snapshotCollector, snapshotHeight)
+		if err == nil {
+			return nil
+		}
+
+		if !utils.IsRetriableBundleError(err) {
+			return fmt.Errorf("failed to start state-sync executor: %w", err)
+		}
+
+		if flags.MaxRestarts > 0 && attempt >= flags.MaxRestarts {
+			return fmt.Errorf("state-sync exceeded max restarts (%d): %w", flags.MaxRestarts, err)
+		}
+
+		delaySec := math.Min(math.Pow(2, float64(attempt)), maxRestartDelaySec)
+		logger.Logger.Warn().Err(err).Int64("snapshot_height", snapshotHeight).
+			Int("attempt", attempt+1).Int("delay_sec", int(delaySec)).
+			Msg("retriable bundle error during state-sync, restarting")
+
+		time.Sleep(time.Duration(delaySec) * time.Second)
+
+		if err := app.RestartAll(snapshotCollector.GetInterval()); err != nil {
+			return fmt.Errorf("failed to restart app after state-sync error: %w", err)
+		}
+	}
 }

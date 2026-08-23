@@ -188,6 +188,9 @@ func getProperties(errorRuntime error) analytics.Properties {
 	properties.Set("flag_opt_out", flags.OptOut)
 	properties.Set("flag_debug", flags.Debug)
 	properties.Set("flag_y", flags.Y)
+	properties.Set("flag_max_retries", flags.MaxRetries)
+	properties.Set("flag_auto_restart", flags.AutoRestart)
+	properties.Set("flag_max_restarts", flags.MaxRestarts)
 
 	// set metric properties (all must start with "metric_")
 	properties.Set("metrics_total_duration", time.Since(startTime).Milliseconds())
