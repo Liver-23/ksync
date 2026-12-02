@@ -225,7 +225,28 @@ func (collector *KyveBlockCollector) GetBlock(height int64) ([]byte, error) {
 	return nil, fmt.Errorf("failed to find block %d in finalized bundle %s", height, finalizedBundle.StorageId)
 }
 
+// bundleDownloadErrorHandler can recover from GetDataFromFinalizedBundle failures.
+// If handled is false, the default fatal error path is used.
+// If done is true, streaming stops after a successful recovery.
+type bundleDownloadErrorHandler func(
+	ctx context.Context,
+	blockCh chan<- *types.BlockItem,
+	finalizedBundle types.FinalizedBundle,
+	downloadErr error,
+	continuationHeight, targetHeight int64,
+) (nextHeight int64, handled, done bool, err error)
+
 func (collector *KyveBlockCollector) StreamBlocks(ctx context.Context, blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
+	collector.streamBundles(ctx, blockCh, errorCh, continuationHeight, targetHeight, nil)
+}
+
+func (collector *KyveBlockCollector) streamBundles(
+	ctx context.Context,
+	blockCh chan<- *types.BlockItem,
+	errorCh chan<- error,
+	continuationHeight, targetHeight int64,
+	onDownloadError bundleDownloadErrorHandler,
+) {
 	// from the height where the collector should start downloading blocks we derive the pagination
 	// key of the bundles page so we can start from there
 	paginationKey, err := collector.getPaginationKeyForBlockHeight(continuationHeight)
@@ -261,6 +282,21 @@ BundleCollector:
 
 			deflated, err := utils.GetDataFromFinalizedBundle(finalizedBundle)
 			if err != nil {
+				if onDownloadError != nil {
+					nextHeight, handled, done, recoverErr := onDownloadError(ctx, blockCh, finalizedBundle, err, continuationHeight, targetHeight)
+					if recoverErr != nil {
+						sendCollectorError(ctx, errorCh, recoverErr)
+						return
+					}
+					if handled {
+						continuationHeight = nextHeight
+						if done {
+							break BundleCollector
+						}
+						continue
+					}
+				}
+
 				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get data from finalized bundle with storage id %s: %w", finalizedBundle.StorageId, err))
 				return
 			}

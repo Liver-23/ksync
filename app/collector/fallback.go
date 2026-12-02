@@ -2,10 +2,8 @@ package collector
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
-	"time"
 
 	"github.com/KYVENetwork/ksync/logger"
 	"github.com/KYVENetwork/ksync/types"
@@ -68,103 +66,27 @@ func (collector *FallbackBlockCollector) GetBlock(height int64) ([]byte, error) 
 }
 
 func (collector *FallbackBlockCollector) StreamBlocks(ctx context.Context, blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
-	paginationKey, err := collector.kyve.getPaginationKeyForBlockHeight(continuationHeight)
+	collector.kyve.streamBundles(ctx, blockCh, errorCh, continuationHeight, targetHeight, collector.handleMissingBundle)
+}
+
+func (collector *FallbackBlockCollector) handleMissingBundle(
+	ctx context.Context,
+	blockCh chan<- *types.BlockItem,
+	finalizedBundle types.FinalizedBundle,
+	downloadErr error,
+	continuationHeight, targetHeight int64,
+) (nextHeight int64, handled, done bool, err error) {
+	if !utils.IsStorageNotFoundError(downloadErr) {
+		return continuationHeight, false, false, nil
+	}
+
+	nextHeight, err = collector.fillGapFromRpc(ctx, blockCh, finalizedBundle, continuationHeight, targetHeight)
 	if err != nil {
-		sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get pagination key for continuation height %d: %w", continuationHeight, err))
-		return
+		return continuationHeight, true, false, err
 	}
 
-BundleCollector:
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-
-		bundlesPage, nextKey, err := utils.GetFinalizedBundlesPage(collector.kyve.chainRest, collector.kyve.poolId, utils.BundlesPageLimit, paginationKey, false)
-		if err != nil {
-			sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get finalized bundles page: %w", err))
-			return
-		}
-
-		for _, finalizedBundle := range bundlesPage {
-			maxBundleHeight, err := strconv.ParseInt(finalizedBundle.ToKey, 10, 64)
-			if err != nil {
-				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to parse bundle to key to int64: %w", err))
-				return
-			}
-
-			if maxBundleHeight < continuationHeight {
-				continue
-			}
-
-			deflated, err := utils.GetDataFromFinalizedBundle(finalizedBundle)
-			if err != nil {
-				if utils.IsStorageNotFoundError(err) {
-					continuationHeight, err = collector.fillGapFromRpc(ctx, blockCh, finalizedBundle, continuationHeight, targetHeight)
-					if err != nil {
-						sendCollectorError(ctx, errorCh, err)
-						return
-					}
-					if targetHeight > 0 && continuationHeight > targetHeight+1 {
-						break BundleCollector
-					}
-					continue
-				}
-
-				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get data from finalized bundle with storage id %s: %w", finalizedBundle.StorageId, err))
-				return
-			}
-
-			var bundle types.Bundle
-			if err := json.Unmarshal(deflated, &bundle); err != nil {
-				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to unmarshal bundle: %w", err))
-				return
-			}
-
-			for _, dataItem := range bundle {
-				height, err := strconv.ParseInt(dataItem.Key, 10, 64)
-				if err != nil {
-					sendCollectorError(ctx, errorCh, fmt.Errorf("failed parse block height from key %s: %w", dataItem.Key, err))
-					return
-				}
-
-				if height < continuationHeight {
-					continue
-				}
-
-				block, err := collector.kyve.extractRawBlockFromDataItemValue(dataItem.Value)
-				if err != nil {
-					sendCollectorError(ctx, errorCh, fmt.Errorf("failed to extract block %d from data item value: %w", height, err))
-					return
-				}
-
-				if !sendBlockItem(ctx, blockCh, &types.BlockItem{
-					Height: height,
-					Block:  block,
-				}) {
-					return
-				}
-
-				continuationHeight = height + 1
-
-				if targetHeight > 0 && height >= targetHeight+1 {
-					break BundleCollector
-				}
-			}
-		}
-
-		if nextKey == "" {
-			if !sleepOrDone(ctx, 30*time.Second) {
-				return
-			}
-			continue
-		}
-
-		if !sleepOrDone(ctx, time.Duration(utils.RequestTimeoutMS)) {
-			return
-		}
-		paginationKey = nextKey
-	}
+	done = targetHeight > 0 && nextHeight > targetHeight+1
+	return nextHeight, true, done, nil
 }
 
 func bundleGapRange(fromKey, toKey string, continuationHeight int64) (start, end int64, err error) {
