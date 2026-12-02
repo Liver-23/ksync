@@ -1,0 +1,207 @@
+package collector
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/KYVENetwork/ksync/logger"
+	"github.com/KYVENetwork/ksync/types"
+	"github.com/KYVENetwork/ksync/utils"
+)
+
+// FallbackBlockCollector prefers KYVE block bundles and fills missing storage
+// gaps (HTTP 404 after retries) from an archive RPC, then resumes KYVE.
+type FallbackBlockCollector struct {
+	kyve *KyveBlockCollector
+	rpc  *RpcBlockCollector
+}
+
+func NewFallbackBlockCollector(kyve *KyveBlockCollector, rpc *RpcBlockCollector) *FallbackBlockCollector {
+	return &FallbackBlockCollector{kyve: kyve, rpc: rpc}
+}
+
+func (collector *FallbackBlockCollector) GetEarliestAvailableHeight() int64 {
+	// KYVE remains the primary source; RPC only fills storage gaps.
+	return collector.kyve.GetEarliestAvailableHeight()
+}
+
+func (collector *FallbackBlockCollector) GetLatestAvailableHeight() int64 {
+	return collector.kyve.GetLatestAvailableHeight()
+}
+
+// RpcEarliestAvailableHeight exposes the archive RPC prune floor for startup checks.
+func (collector *FallbackBlockCollector) RpcEarliestAvailableHeight() int64 {
+	return collector.rpc.GetEarliestAvailableHeight()
+}
+
+func (collector *FallbackBlockCollector) GetBlock(height int64) ([]byte, error) {
+	block, err := collector.kyve.GetBlock(height)
+	if err == nil {
+		return block, nil
+	}
+
+	if !utils.IsStorageNotFoundError(err) {
+		return nil, err
+	}
+
+	logger.Logger.Warn().
+		Int64("height", height).
+		Str("block_rpc", collector.rpc.rpc).
+		Msg("KYVE bundle storage returned 404, falling back to block-rpc")
+
+	return collector.rpc.GetBlock(height)
+}
+
+func (collector *FallbackBlockCollector) StreamBlocks(blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
+	paginationKey, err := collector.kyve.getPaginationKeyForBlockHeight(continuationHeight)
+	if err != nil {
+		errorCh <- fmt.Errorf("failed to get pagination key for continuation height %d: %w", continuationHeight, err)
+		return
+	}
+
+BundleCollector:
+	for {
+		bundlesPage, nextKey, err := utils.GetFinalizedBundlesPage(collector.kyve.chainRest, collector.kyve.poolId, utils.BundlesPageLimit, paginationKey, false)
+		if err != nil {
+			errorCh <- fmt.Errorf("failed to get finalized bundles page: %w", err)
+			return
+		}
+
+		for _, finalizedBundle := range bundlesPage {
+			maxBundleHeight, err := strconv.ParseInt(finalizedBundle.ToKey, 10, 64)
+			if err != nil {
+				errorCh <- fmt.Errorf("failed to parse bundle to key to int64: %w", err)
+				return
+			}
+
+			if maxBundleHeight < continuationHeight {
+				continue
+			}
+
+			deflated, err := utils.GetDataFromFinalizedBundle(finalizedBundle)
+			if err != nil {
+				if utils.IsStorageNotFoundError(err) {
+					continuationHeight, err = collector.fillGapFromRpc(blockCh, finalizedBundle, continuationHeight, targetHeight)
+					if err != nil {
+						errorCh <- err
+						return
+					}
+					if targetHeight > 0 && continuationHeight > targetHeight+1 {
+						break BundleCollector
+					}
+					continue
+				}
+
+				errorCh <- fmt.Errorf("failed to get data from finalized bundle with storage id %s: %w", finalizedBundle.StorageId, err)
+				return
+			}
+
+			var bundle types.Bundle
+			if err := json.Unmarshal(deflated, &bundle); err != nil {
+				errorCh <- fmt.Errorf("failed to unmarshal bundle: %w", err)
+				return
+			}
+
+			for _, dataItem := range bundle {
+				height, err := strconv.ParseInt(dataItem.Key, 10, 64)
+				if err != nil {
+					errorCh <- fmt.Errorf("failed parse block height from key %s: %w", dataItem.Key, err)
+					return
+				}
+
+				if height < continuationHeight {
+					continue
+				}
+
+				block, err := collector.kyve.extractRawBlockFromDataItemValue(dataItem.Value)
+				if err != nil {
+					errorCh <- fmt.Errorf("failed to extract block %d from data item value: %w", height, err)
+					return
+				}
+
+				blockCh <- &types.BlockItem{
+					Height: height,
+					Block:  block,
+				}
+
+				continuationHeight = height + 1
+
+				if targetHeight > 0 && height >= targetHeight+1 {
+					break BundleCollector
+				}
+			}
+		}
+
+		if nextKey == "" {
+			time.Sleep(30 * time.Second)
+			continue
+		}
+
+		time.Sleep(utils.RequestTimeoutMS)
+		paginationKey = nextKey
+	}
+}
+
+func bundleGapRange(fromKey, toKey string, continuationHeight int64) (start, end int64, err error) {
+	start, err = strconv.ParseInt(fromKey, 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to parse bundle from key %s: %w", fromKey, err)
+	}
+	end, err = strconv.ParseInt(toKey, 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to parse bundle to key %s: %w", toKey, err)
+	}
+	if continuationHeight > start {
+		start = continuationHeight
+	}
+	return start, end, nil
+}
+
+func (collector *FallbackBlockCollector) fillGapFromRpc(
+	blockCh chan<- *types.BlockItem,
+	finalizedBundle types.FinalizedBundle,
+	continuationHeight, targetHeight int64,
+) (int64, error) {
+	start, toKey, err := bundleGapRange(finalizedBundle.FromKey, finalizedBundle.ToKey, continuationHeight)
+	if err != nil {
+		return continuationHeight, err
+	}
+
+	rpcEarliest := collector.rpc.GetEarliestAvailableHeight()
+	if start < rpcEarliest {
+		return continuationHeight, fmt.Errorf(
+			"cannot fill missing bundle %s from block-rpc: need height %d but rpc earliest is %d",
+			finalizedBundle.StorageId, start, rpcEarliest,
+		)
+	}
+
+	logger.Logger.Warn().
+		Str("storage_id", finalizedBundle.StorageId).
+		Int64("from_height", start).
+		Int64("to_height", toKey).
+		Str("block_rpc", collector.rpc.rpc).
+		Msg("KYVE bundle storage returned 404, filling gap from block-rpc")
+
+	for height := start; height <= toKey; height++ {
+		block, err := collector.rpc.GetBlock(height)
+		if err != nil {
+			return continuationHeight, fmt.Errorf("failed to fill missing bundle gap from block-rpc at height %d: %w", height, err)
+		}
+
+		blockCh <- &types.BlockItem{
+			Height: height,
+			Block:  block,
+		}
+		continuationHeight = height + 1
+
+		if targetHeight > 0 && height >= targetHeight+1 {
+			break
+		}
+
+		time.Sleep(collector.rpc.blockRpcReqTimeout)
+	}
+
+	return continuationHeight, nil
+}

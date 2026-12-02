@@ -54,9 +54,23 @@ func Start() error {
 		return fmt.Errorf("failed to init kyve snapshot collector: %w", err)
 	}
 
-	blockCollector, err := collector.NewKyveBlockCollector(blockPoolId, app.GetChainRest())
+	kyveBlockCollector, err := collector.NewKyveBlockCollector(blockPoolId, app.GetChainRest())
 	if err != nil {
 		return fmt.Errorf("failed to init kyve block collector: %w", err)
+	}
+
+	var blockCollector types.BlockCollector = kyveBlockCollector
+	var fallbackCollector *collector.FallbackBlockCollector
+	if flags.BlockRpc != "" {
+		rpcBlockCollector, err := collector.NewRpcBlockCollector(flags.BlockRpc, flags.BlockRpcReqTimeout)
+		if err != nil {
+			return fmt.Errorf("failed to init rpc block collector for fallback: %w", err)
+		}
+		fallbackCollector = collector.NewFallbackBlockCollector(kyveBlockCollector, rpcBlockCollector)
+		blockCollector = fallbackCollector
+		logger.Logger.Info().
+			Str("block_rpc", flags.BlockRpc).
+			Msg("enabled hybrid RPC fallback for missing KYVE block bundles")
 	}
 
 	snapshotHeight := snapshotCollector.GetSnapshotHeight(flags.StartHeight, true)
@@ -76,6 +90,16 @@ func Start() error {
 	}
 
 	metrics.SetContinuationHeight(continuationHeight)
+
+	if fallbackCollector != nil {
+		rpcEarliest := fallbackCollector.RpcEarliestAvailableHeight()
+		if rpcEarliest > continuationHeight {
+			logger.Logger.Warn().
+				Int64("continuation_height", continuationHeight).
+				Int64("rpc_earliest_height", rpcEarliest).
+				Msg("block-rpc earliest height is above continuation height; gaps below rpc earliest cannot be filled")
+		}
+	}
 
 	if canApplySnapshot {
 		if err := statesync.PerformStateSyncValidationChecks(snapshotCollector, snapshotHeight); err != nil {
