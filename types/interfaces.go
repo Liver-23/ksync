@@ -1,5 +1,7 @@
 package types
 
+import "context"
+
 // BlockCollector is an interface defining common behaviour for each
 // type of collecting blocks, since blocks can be either obtained
 // with requesting the rpc endpoint of the source chain or with
@@ -16,9 +18,9 @@ type BlockCollector interface {
 
 	// StreamBlocks takes a continuationHeight and a targetHeight and streams
 	// all blocks in order into a given block channel. This method exits once
-	// the target height is reached or runs indefinitely depending on the
-	// exitOnTargetHeight value
-	StreamBlocks(blockCh chan<- *BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64)
+	// the target height is reached, ctx is cancelled, or runs indefinitely
+	// depending on the target height value.
+	StreamBlocks(ctx context.Context, blockCh chan<- *BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64)
 }
 
 // SnapshotCollector is an interface defining behaviour for

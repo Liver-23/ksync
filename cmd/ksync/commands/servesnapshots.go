@@ -20,6 +20,8 @@ func init() {
 
 	servesnapshotsCmd.Flags().StringVar(&flags.ChainRest, "chain-rest", "", "rest endpoint for KYVE chain")
 	servesnapshotsCmd.Flags().StringVar(&flags.StorageRest, "storage-rest", "", "storage endpoint for requesting bundle data")
+	servesnapshotsCmd.Flags().StringVar(&flags.BlockRpc, "block-rpc", "", "archive RPC endpoint used to fill block gaps when KYVE storage returns 404")
+	servesnapshotsCmd.Flags().Int64Var(&flags.BlockRpcReqTimeout, "block-rpc-req-timeout", utils.RequestBlocksTimeoutMS, "timeout in ms between sequential block-rpc fetches during gap fill")
 
 	servesnapshotsCmd.Flags().StringVar(&flags.SnapshotPoolId, "snapshot-pool-id", "", "pool-id of the state-sync pool")
 	servesnapshotsCmd.Flags().StringVar(&flags.BlockPoolId, "block-pool-id", "", "pool-id of the block-sync pool")

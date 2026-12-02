@@ -1,6 +1,7 @@
 package blocksync
 
 import (
+	"context"
 	"fmt"
 	"github.com/KYVENetwork/ksync/app"
 	"github.com/KYVENetwork/ksync/flags"
@@ -71,11 +72,14 @@ func StartBlockSyncExecutor(app *app.CosmosApp, blockCollector types.BlockCollec
 }
 
 func runBlockSyncLoop(app *app.CosmosApp, blockCollector types.BlockCollector, snapshotCollector types.SnapshotCollector, appHeight int64) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	blockCh := make(chan *types.BlockItem, utils.BlockBuffer)
 	errorCh := make(chan error, 1)
 
 	continuationHeight := app.GetContinuationHeight()
-	go blockCollector.StreamBlocks(blockCh, errorCh, continuationHeight, flags.TargetHeight)
+	go blockCollector.StreamBlocks(ctx, blockCh, errorCh, continuationHeight, flags.TargetHeight)
 
 	snapshotPoolHeight := int64(0)
 

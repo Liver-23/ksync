@@ -164,7 +164,7 @@ ksync version
 
 | Command | Description | Use Case |
 |---------|-------------|----------|
-| `serve-snapshots` | Generate and serve snapshots via HTTP API | Contributing to KYVE pools |
+| `serve-snapshots` | Generate and serve snapshots via HTTP API | Contributing to KYVE pools; optional `--block-rpc` fills missing AR/storage block gaps |
 
 ### Utility Commands
 
@@ -251,6 +251,20 @@ ksync serve-snapshots \
   --home=$HOME/.gaia \
   --chain-id=cosmoshub-4 \
   --snapshot-pool-id=1
+```
+
+When a KYVE block bundle is missing from storage/AR (HTTP 404 after retries), pass `--block-rpc` to fill that height range from an archive node, then resume KYVE for later bundles:
+
+```bash
+ksync serve-snapshots \
+  --binary=/usr/local/bin/xiond_ksync \
+  --home=$HOME/.xiond \
+  --snapshot-port=41878 \
+  --chain-id=kyve-1 \
+  --storage-rest=http://127.0.0.1:18080 \
+  --block-rpc=http://98.94.93.173:26657 \
+  --pruning=true \
+  -l
 ```
 
 ### Example 6: Create Backup Before Upgrade
