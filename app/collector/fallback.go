@@ -47,8 +47,20 @@ func (collector *FallbackBlockCollector) GetBlock(height int64) ([]byte, error) 
 		return nil, err
 	}
 
+	if err := collector.rpc.RefreshStatus(); err != nil {
+		return nil, fmt.Errorf("cannot fall back to block-rpc for height %d: %w", height, err)
+	}
+
+	rpcEarliest := collector.rpc.GetEarliestAvailableHeight()
+	rpcLatest := collector.rpc.GetLatestAvailableHeight()
+	if err := rpcCoversHeightRange(height, height, rpcEarliest, rpcLatest); err != nil {
+		return nil, fmt.Errorf("cannot fall back to block-rpc for height %d: %w", height, err)
+	}
+
 	logger.Logger.Warn().
 		Int64("height", height).
+		Int64("rpc_earliest", rpcEarliest).
+		Int64("rpc_latest", rpcLatest).
 		Str("block_rpc", collector.rpc.rpc).
 		Msg("KYVE bundle storage returned 404, falling back to block-rpc")
 
@@ -170,6 +182,20 @@ func bundleGapRange(fromKey, toKey string, continuationHeight int64) (start, end
 	return start, end, nil
 }
 
+// rpcCoversHeightRange reports whether [start, end] is fully inside the RPC prune window.
+func rpcCoversHeightRange(start, end, rpcEarliest, rpcLatest int64) error {
+	if start > end {
+		return fmt.Errorf("invalid height range: start %d > end %d", start, end)
+	}
+	if start < rpcEarliest {
+		return fmt.Errorf("need height %d but rpc earliest is %d", start, rpcEarliest)
+	}
+	if end > rpcLatest {
+		return fmt.Errorf("need height %d but rpc latest is %d", end, rpcLatest)
+	}
+	return nil
+}
+
 func (collector *FallbackBlockCollector) fillGapFromRpc(
 	ctx context.Context,
 	blockCh chan<- *types.BlockItem,
@@ -181,11 +207,24 @@ func (collector *FallbackBlockCollector) fillGapFromRpc(
 		return continuationHeight, err
 	}
 
-	rpcEarliest := collector.rpc.GetEarliestAvailableHeight()
-	if start < rpcEarliest {
+	neededEnd := toKey
+	if targetHeight > 0 && targetHeight+1 < neededEnd {
+		neededEnd = targetHeight + 1
+	}
+
+	if err := collector.rpc.RefreshStatus(); err != nil {
 		return continuationHeight, fmt.Errorf(
-			"cannot fill missing bundle %s from block-rpc: need height %d but rpc earliest is %d",
-			finalizedBundle.StorageId, start, rpcEarliest,
+			"cannot fill missing bundle %s from block-rpc: %w",
+			finalizedBundle.StorageId, err,
+		)
+	}
+
+	rpcEarliest := collector.rpc.GetEarliestAvailableHeight()
+	rpcLatest := collector.rpc.GetLatestAvailableHeight()
+	if err := rpcCoversHeightRange(start, neededEnd, rpcEarliest, rpcLatest); err != nil {
+		return continuationHeight, fmt.Errorf(
+			"cannot fill missing bundle %s from block-rpc: required heights %d-%d not available: %w",
+			finalizedBundle.StorageId, start, neededEnd, err,
 		)
 	}
 
@@ -193,6 +232,9 @@ func (collector *FallbackBlockCollector) fillGapFromRpc(
 		Str("storage_id", finalizedBundle.StorageId).
 		Int64("from_height", start).
 		Int64("to_height", toKey).
+		Int64("needed_end", neededEnd).
+		Int64("rpc_earliest", rpcEarliest).
+		Int64("rpc_latest", rpcLatest).
 		Str("block_rpc", collector.rpc.rpc).
 		Msg("KYVE bundle storage returned 404, filling gap from block-rpc")
 

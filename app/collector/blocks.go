@@ -49,6 +49,27 @@ func (collector *RpcBlockCollector) GetLatestAvailableHeight() int64 {
 	return collector.latestAvailableHeight
 }
 
+// RefreshStatus re-queries RPC /status and updates the cached prune window.
+func (collector *RpcBlockCollector) RefreshStatus() error {
+	result, err := utils.GetFromUrl(fmt.Sprintf("%s/status", collector.rpc))
+	if err != nil {
+		return fmt.Errorf("failed to refresh rpc status from %s: %w", collector.rpc, err)
+	}
+
+	var statusResponse types.StatusResponse
+	if err := tmJson.Unmarshal(result, &statusResponse); err != nil {
+		return fmt.Errorf("failed to unmarshal rpc status response: %w", err)
+	}
+
+	if statusResponse.Result.SyncInfo.LatestBlockHeight == 0 {
+		return fmt.Errorf("rpc node is empty and has not yet indexed any data")
+	}
+
+	collector.earliestAvailableHeight = statusResponse.Result.SyncInfo.EarliestBlockHeight
+	collector.latestAvailableHeight = statusResponse.Result.SyncInfo.LatestBlockHeight
+	return nil
+}
+
 func (collector *RpcBlockCollector) GetBlock(height int64) ([]byte, error) {
 	blockResponse, err := utils.GetFromUrl(fmt.Sprintf("%s/block?height=%d", collector.rpc, height))
 	if err != nil {
