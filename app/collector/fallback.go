@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -54,25 +55,29 @@ func (collector *FallbackBlockCollector) GetBlock(height int64) ([]byte, error) 
 	return collector.rpc.GetBlock(height)
 }
 
-func (collector *FallbackBlockCollector) StreamBlocks(blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
+func (collector *FallbackBlockCollector) StreamBlocks(ctx context.Context, blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
 	paginationKey, err := collector.kyve.getPaginationKeyForBlockHeight(continuationHeight)
 	if err != nil {
-		errorCh <- fmt.Errorf("failed to get pagination key for continuation height %d: %w", continuationHeight, err)
+		sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get pagination key for continuation height %d: %w", continuationHeight, err))
 		return
 	}
 
 BundleCollector:
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+
 		bundlesPage, nextKey, err := utils.GetFinalizedBundlesPage(collector.kyve.chainRest, collector.kyve.poolId, utils.BundlesPageLimit, paginationKey, false)
 		if err != nil {
-			errorCh <- fmt.Errorf("failed to get finalized bundles page: %w", err)
+			sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get finalized bundles page: %w", err))
 			return
 		}
 
 		for _, finalizedBundle := range bundlesPage {
 			maxBundleHeight, err := strconv.ParseInt(finalizedBundle.ToKey, 10, 64)
 			if err != nil {
-				errorCh <- fmt.Errorf("failed to parse bundle to key to int64: %w", err)
+				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to parse bundle to key to int64: %w", err))
 				return
 			}
 
@@ -83,9 +88,9 @@ BundleCollector:
 			deflated, err := utils.GetDataFromFinalizedBundle(finalizedBundle)
 			if err != nil {
 				if utils.IsStorageNotFoundError(err) {
-					continuationHeight, err = collector.fillGapFromRpc(blockCh, finalizedBundle, continuationHeight, targetHeight)
+					continuationHeight, err = collector.fillGapFromRpc(ctx, blockCh, finalizedBundle, continuationHeight, targetHeight)
 					if err != nil {
-						errorCh <- err
+						sendCollectorError(ctx, errorCh, err)
 						return
 					}
 					if targetHeight > 0 && continuationHeight > targetHeight+1 {
@@ -94,20 +99,20 @@ BundleCollector:
 					continue
 				}
 
-				errorCh <- fmt.Errorf("failed to get data from finalized bundle with storage id %s: %w", finalizedBundle.StorageId, err)
+				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get data from finalized bundle with storage id %s: %w", finalizedBundle.StorageId, err))
 				return
 			}
 
 			var bundle types.Bundle
 			if err := json.Unmarshal(deflated, &bundle); err != nil {
-				errorCh <- fmt.Errorf("failed to unmarshal bundle: %w", err)
+				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to unmarshal bundle: %w", err))
 				return
 			}
 
 			for _, dataItem := range bundle {
 				height, err := strconv.ParseInt(dataItem.Key, 10, 64)
 				if err != nil {
-					errorCh <- fmt.Errorf("failed parse block height from key %s: %w", dataItem.Key, err)
+					sendCollectorError(ctx, errorCh, fmt.Errorf("failed parse block height from key %s: %w", dataItem.Key, err))
 					return
 				}
 
@@ -117,13 +122,15 @@ BundleCollector:
 
 				block, err := collector.kyve.extractRawBlockFromDataItemValue(dataItem.Value)
 				if err != nil {
-					errorCh <- fmt.Errorf("failed to extract block %d from data item value: %w", height, err)
+					sendCollectorError(ctx, errorCh, fmt.Errorf("failed to extract block %d from data item value: %w", height, err))
 					return
 				}
 
-				blockCh <- &types.BlockItem{
+				if !sendBlockItem(ctx, blockCh, &types.BlockItem{
 					Height: height,
 					Block:  block,
+				}) {
+					return
 				}
 
 				continuationHeight = height + 1
@@ -135,11 +142,15 @@ BundleCollector:
 		}
 
 		if nextKey == "" {
-			time.Sleep(30 * time.Second)
+			if !sleepOrDone(ctx, 30*time.Second) {
+				return
+			}
 			continue
 		}
 
-		time.Sleep(utils.RequestTimeoutMS)
+		if !sleepOrDone(ctx, time.Duration(utils.RequestTimeoutMS)) {
+			return
+		}
 		paginationKey = nextKey
 	}
 }
@@ -160,6 +171,7 @@ func bundleGapRange(fromKey, toKey string, continuationHeight int64) (start, end
 }
 
 func (collector *FallbackBlockCollector) fillGapFromRpc(
+	ctx context.Context,
 	blockCh chan<- *types.BlockItem,
 	finalizedBundle types.FinalizedBundle,
 	continuationHeight, targetHeight int64,
@@ -185,14 +197,20 @@ func (collector *FallbackBlockCollector) fillGapFromRpc(
 		Msg("KYVE bundle storage returned 404, filling gap from block-rpc")
 
 	for height := start; height <= toKey; height++ {
+		if ctx.Err() != nil {
+			return continuationHeight, ctx.Err()
+		}
+
 		block, err := collector.rpc.GetBlock(height)
 		if err != nil {
 			return continuationHeight, fmt.Errorf("failed to fill missing bundle gap from block-rpc at height %d: %w", height, err)
 		}
 
-		blockCh <- &types.BlockItem{
+		if !sendBlockItem(ctx, blockCh, &types.BlockItem{
 			Height: height,
 			Block:  block,
+		}) {
+			return continuationHeight, ctx.Err()
 		}
 		continuationHeight = height + 1
 
@@ -200,7 +218,9 @@ func (collector *FallbackBlockCollector) fillGapFromRpc(
 			break
 		}
 
-		time.Sleep(collector.rpc.blockRpcReqTimeout)
+		if !sleepOrDone(ctx, collector.rpc.blockRpcReqTimeout) {
+			return continuationHeight, ctx.Err()
+		}
 	}
 
 	return continuationHeight, nil

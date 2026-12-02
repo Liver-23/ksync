@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	tmJson "github.com/KYVENetwork/cometbft/v34/libs/json"
@@ -62,23 +63,29 @@ func (collector *RpcBlockCollector) GetBlock(height int64) ([]byte, error) {
 	return block, nil
 }
 
-func (collector *RpcBlockCollector) StreamBlocks(blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
+func (collector *RpcBlockCollector) StreamBlocks(ctx context.Context, blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+
 		blockResponse, err := utils.GetFromUrl(fmt.Sprintf("%s/block?height=%d", collector.rpc, continuationHeight))
 		if err != nil {
-			errorCh <- fmt.Errorf("failed to get block %d from rpc: %w", continuationHeight, err)
+			sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get block %d from rpc: %w", continuationHeight, err))
 			return
 		}
 
 		block, err := collector.extractRawBlockFromDataItemValue(blockResponse)
 		if err != nil {
-			errorCh <- fmt.Errorf("failed to extract block %d: %w", continuationHeight, err)
+			sendCollectorError(ctx, errorCh, fmt.Errorf("failed to extract block %d: %w", continuationHeight, err))
 			return
 		}
 
-		blockCh <- &types.BlockItem{
+		if !sendBlockItem(ctx, blockCh, &types.BlockItem{
 			Height: continuationHeight,
 			Block:  block,
+		}) {
+			return
 		}
 
 		if targetHeight > 0 && continuationHeight >= targetHeight+1 {
@@ -86,7 +93,9 @@ func (collector *RpcBlockCollector) StreamBlocks(blockCh chan<- *types.BlockItem
 		}
 
 		continuationHeight++
-		time.Sleep(collector.blockRpcReqTimeout)
+		if !sleepOrDone(ctx, collector.blockRpcReqTimeout) {
+			return
+		}
 	}
 }
 
@@ -195,27 +204,31 @@ func (collector *KyveBlockCollector) GetBlock(height int64) ([]byte, error) {
 	return nil, fmt.Errorf("failed to find block %d in finalized bundle %s", height, finalizedBundle.StorageId)
 }
 
-func (collector *KyveBlockCollector) StreamBlocks(blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
+func (collector *KyveBlockCollector) StreamBlocks(ctx context.Context, blockCh chan<- *types.BlockItem, errorCh chan<- error, continuationHeight, targetHeight int64) {
 	// from the height where the collector should start downloading blocks we derive the pagination
 	// key of the bundles page so we can start from there
 	paginationKey, err := collector.getPaginationKeyForBlockHeight(continuationHeight)
 	if err != nil {
-		errorCh <- fmt.Errorf("failed to get pagination key for continuation height %d: %w", continuationHeight, err)
+		sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get pagination key for continuation height %d: %w", continuationHeight, err))
 		return
 	}
 
 BundleCollector:
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+
 		bundlesPage, nextKey, err := utils.GetFinalizedBundlesPage(collector.chainRest, collector.poolId, utils.BundlesPageLimit, paginationKey, false)
 		if err != nil {
-			errorCh <- fmt.Errorf("failed to get finalized bundles page: %w", err)
+			sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get finalized bundles page: %w", err))
 			return
 		}
 
 		for _, finalizedBundle := range bundlesPage {
 			maxBundleHeight, err := strconv.ParseInt(finalizedBundle.ToKey, 10, 64)
 			if err != nil {
-				errorCh <- fmt.Errorf("failed to parse bundle to key to int64: %w", err)
+				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to parse bundle to key to int64: %w", err))
 				return
 			}
 
@@ -227,7 +240,7 @@ BundleCollector:
 
 			deflated, err := utils.GetDataFromFinalizedBundle(finalizedBundle)
 			if err != nil {
-				errorCh <- fmt.Errorf("failed to get data from finalized bundle with storage id %s: %w", finalizedBundle.StorageId, err)
+				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to get data from finalized bundle with storage id %s: %w", finalizedBundle.StorageId, err))
 				return
 			}
 
@@ -235,14 +248,14 @@ BundleCollector:
 			var bundle types.Bundle
 
 			if err := json.Unmarshal(deflated, &bundle); err != nil {
-				errorCh <- fmt.Errorf("failed to unmarshal bundle: %w", err)
+				sendCollectorError(ctx, errorCh, fmt.Errorf("failed to unmarshal bundle: %w", err))
 				return
 			}
 
 			for _, dataItem := range bundle {
 				height, err := strconv.ParseInt(dataItem.Key, 10, 64)
 				if err != nil {
-					errorCh <- fmt.Errorf("failed parse block height from key %s: %w", dataItem.Key, err)
+					sendCollectorError(ctx, errorCh, fmt.Errorf("failed parse block height from key %s: %w", dataItem.Key, err))
 					return
 				}
 
@@ -255,13 +268,16 @@ BundleCollector:
 				// passing the value to the block executor we extract it
 				block, err := collector.extractRawBlockFromDataItemValue(dataItem.Value)
 				if err != nil {
-					errorCh <- fmt.Errorf("failed to extract block %d from data item value: %w", height, err)
+					sendCollectorError(ctx, errorCh, fmt.Errorf("failed to extract block %d from data item value: %w", height, err))
+					return
 				}
 
 				// send block to block executor
-				blockCh <- &types.BlockItem{
+				if !sendBlockItem(ctx, blockCh, &types.BlockItem{
 					Height: height,
 					Block:  block,
+				}) {
+					return
 				}
 
 				// update continuation height
@@ -277,11 +293,15 @@ BundleCollector:
 		if nextKey == "" {
 			// if we are at the end of the page we continue and wait for
 			// new finalized bundles
-			time.Sleep(30 * time.Second)
+			if !sleepOrDone(ctx, 30*time.Second) {
+				return
+			}
 			continue
 		}
 
-		time.Sleep(utils.RequestTimeoutMS)
+		if !sleepOrDone(ctx, time.Duration(utils.RequestTimeoutMS)) {
+			return
+		}
 		paginationKey = nextKey
 	}
 }
