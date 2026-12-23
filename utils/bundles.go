@@ -136,18 +136,18 @@ func GetDataFromFinalizedBundle(bundle types.FinalizedBundle) ([]byte, error) {
 
 func RetrieveDataFromStorageProvider(bundle types.FinalizedBundle) ([]byte, error) {
 	if flags.StorageRest != "" {
-		return GetFromUrl(fmt.Sprintf("%s/%s", strings.TrimSuffix(flags.StorageRest, "/"), bundle.StorageId))
+		return GetFromUrlWithErr(fmt.Sprintf("%s/%s", strings.TrimSuffix(flags.StorageRest, "/"), bundle.StorageId))
 	}
 
 	switch bundle.StorageProviderId {
 	case "1":
-		return GetFromUrl(fmt.Sprintf("%s/%s", RestEndpointArweave, bundle.StorageId))
+		return GetFromUrlWithErr(fmt.Sprintf("%s/%s", RestEndpointArweave, bundle.StorageId))
 	case "2":
-		return GetFromUrl(fmt.Sprintf("%s/%s", RestEndpointBundlr, bundle.StorageId))
+		return GetFromUrlWithErr(fmt.Sprintf("%s/%s", RestEndpointBundlr, bundle.StorageId))
 	case "3":
-		return GetFromUrl(fmt.Sprintf("%s/%s", RestEndpointKYVEStorage, bundle.StorageId))
+		return GetFromUrlWithErr(fmt.Sprintf("%s/%s", RestEndpointKYVEStorage, bundle.StorageId))
 	case "4":
-		return GetFromUrl(fmt.Sprintf("%s/%s", RestEndpointTurboStorage, bundle.StorageId))
+		return GetFromUrlWithErr(fmt.Sprintf("%s/%s", RestEndpointTurboStorage, bundle.StorageId))
 	default:
 		return nil, fmt.Errorf("bundle has an invalid storage provider id %s. canceling sync", bundle.StorageProviderId)
 	}

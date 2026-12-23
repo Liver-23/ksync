@@ -10,8 +10,8 @@ import (
 	"github.com/KYVENetwork/ksync/utils"
 )
 
-// FallbackBlockCollector prefers KYVE block bundles and fills missing storage
-// gaps (HTTP 404 after retries) from an archive RPC, then resumes KYVE.
+// FallbackBlockCollector prefers KYVE block bundles and fills storage gaps
+// after retries from an archive RPC, then resumes KYVE.
 type FallbackBlockCollector struct {
 	kyve *KyveBlockCollector
 	rpc  *RpcBlockCollector
@@ -41,7 +41,7 @@ func (collector *FallbackBlockCollector) GetBlock(height int64) ([]byte, error) 
 		return block, nil
 	}
 
-	if !utils.IsStorageNotFoundError(err) {
+	if !utils.IsStorageFetchError(err) {
 		return nil, err
 	}
 
@@ -60,7 +60,7 @@ func (collector *FallbackBlockCollector) GetBlock(height int64) ([]byte, error) 
 		Int64("rpc_earliest", rpcEarliest).
 		Int64("rpc_latest", rpcLatest).
 		Str("block_rpc", collector.rpc.rpc).
-		Msg("KYVE bundle storage returned 404, falling back to block-rpc")
+		Msg("KYVE bundle storage fetch failed, falling back to block-rpc")
 
 	return collector.rpc.GetBlock(height)
 }
@@ -76,7 +76,7 @@ func (collector *FallbackBlockCollector) handleMissingBundle(
 	downloadErr error,
 	continuationHeight, targetHeight int64,
 ) (nextHeight int64, handled, done bool, err error) {
-	if !utils.IsStorageNotFoundError(downloadErr) {
+	if !utils.IsStorageFetchError(downloadErr) {
 		return continuationHeight, false, false, nil
 	}
 
@@ -158,7 +158,7 @@ func (collector *FallbackBlockCollector) fillGapFromRpc(
 		Int64("rpc_earliest", rpcEarliest).
 		Int64("rpc_latest", rpcLatest).
 		Str("block_rpc", collector.rpc.rpc).
-		Msg("KYVE bundle storage returned 404, filling gap from block-rpc")
+		Msg("KYVE bundle storage fetch failed, filling gap from block-rpc")
 
 	for height := start; height <= toKey; height++ {
 		if ctx.Err() != nil {

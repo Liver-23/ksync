@@ -253,7 +253,7 @@ ksync serve-snapshots \
   --snapshot-pool-id=1
 ```
 
-When a KYVE block bundle is missing from storage/AR (HTTP 404 after retries), pass `--block-rpc` to fill that height range from an archive node, then resume KYVE for later bundles:
+When a KYVE block bundle cannot be downloaded from storage/AR after `--max-retries`, pass `--block-rpc` to fill that height range from an archive node, then resume KYVE for later bundles. Checksum mismatches continue on the KYVE retry path:
 
 ```bash
 ksync serve-snapshots \

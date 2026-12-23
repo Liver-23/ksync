@@ -28,13 +28,13 @@ func IsChecksumMismatchError(err error) bool {
 	return strings.Contains(err.Error(), "sha256 checksum")
 }
 
-// IsStorageNotFoundError reports whether a storage fetch failed with HTTP 404.
-// Checksum mismatches are never treated as not-found.
-func IsStorageNotFoundError(err error) bool {
+// IsStorageFetchError reports whether bundle bytes could not be retrieved from storage.
+// Checksum mismatches and decompress failures are not treated as storage fetch errors.
+func IsStorageFetchError(err error) bool {
 	if err == nil || IsChecksumMismatchError(err) {
 		return false
 	}
-	return strings.Contains(err.Error(), "got status code 404")
+	return strings.Contains(err.Error(), "failed to retrieve data from storage provider")
 }
 
 // UnwrapRetriableBundleError unwraps one level of "error in block collector" wrapping.
