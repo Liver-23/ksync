@@ -54,7 +54,7 @@ func Start() error {
 		return err
 	}
 
-	if err := app.PrepareForStateSync(snapshotHeight); err != nil {
+	if err := app.PrepareForStateSync(snapshotHeight, snapshotCollector); err != nil {
 		return fmt.Errorf("failed to prepare state-sync: %w", err)
 	}
 

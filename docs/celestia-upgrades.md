@@ -113,7 +113,7 @@ echo '{"name":"v4","time":"0001-01-01T00:00:00Z","height":6680340}' \
 
 ## What KSYNC does automatically
 
-1. **State-sync** — uses `--binary` if snapshot height &lt; upgrade height; `--upgrade-binary` if snapshot height ≥ upgrade height.
+1. **State-sync** — uses `--upgrade-binary` if snapshot height ≥ `upgrade-info.json` height. If `upgrade-info.json` already points at a later upgrade, the snapshot app version is checked against the `--binary` / `--upgrade-binary` era, matching continuation.
 2. **Block-sync** — uses `--binary` until the upgrade block; swaps to `--upgrade-binary` at `upgrade-info.json` height (in-process, no restart).
 3. **Resume after restart** — if the node is already past the upgrade height, selects `--upgrade-binary` on startup (`PrepareForContinuation`). Also handles the case where `upgrade-info.json` already points at a *later* upgrade (e.g. v8 @ 10960600) but the chain is in an intermediate era (e.g. v6 @ 8665000): the last block header `app` version is checked against the `--binary` cosmovisor path.
 

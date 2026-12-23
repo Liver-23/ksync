@@ -24,14 +24,14 @@ import (
 )
 
 type CosmosApp struct {
-	binaryPath      string
+	binaryPath          string
 	blockSyncBinaryPath string
-	isCosmovisor    bool
-	isStoryProtocol bool
-	homePath        string
-	chainRest       string
-	upgradeSwapped  bool
-	usingUpgradeBinary bool
+	isCosmovisor        bool
+	isStoryProtocol     bool
+	homePath            string
+	chainRest           string
+	upgradeSwapped      bool
+	usingUpgradeBinary  bool
 
 	cmd *exec.Cmd
 
@@ -239,6 +239,10 @@ func (app *CosmosApp) shouldUseUpgradeBinaryForContinuation(continuationHeight i
 		return false, "", fmt.Errorf("failed to read chain app version: %w", err)
 	}
 
+	return app.shouldUseUpgradeBinaryForAppVersion(chainAppVersion, height)
+}
+
+func (app *CosmosApp) shouldUseUpgradeBinaryForAppVersion(appVersion uint64, height int64) (bool, string, error) {
 	binaryMajor, ok := utils.InferCosmovisorAppMajor(app.binaryPath)
 	if !ok {
 		upgradeMajor, upgradeOK := utils.InferCosmovisorAppMajor(flags.UpgradeBinary)
@@ -249,10 +253,10 @@ func (app *CosmosApp) shouldUseUpgradeBinaryForContinuation(continuationHeight i
 			)
 		}
 
-		if chainAppVersion >= upgradeMajor {
+		if appVersion >= upgradeMajor {
 			return true, fmt.Sprintf(
 				"chain app version %d at height %d is at or past --upgrade-binary era (v%d)",
-				chainAppVersion,
+				appVersion,
 				height,
 				upgradeMajor,
 			), nil
@@ -260,16 +264,16 @@ func (app *CosmosApp) shouldUseUpgradeBinaryForContinuation(continuationHeight i
 
 		return false, fmt.Sprintf(
 			"chain app version %d at height %d is below --upgrade-binary era (v%d)",
-			chainAppVersion,
+			appVersion,
 			height,
 			upgradeMajor,
 		), nil
 	}
 
-	if chainAppVersion > binaryMajor {
+	if appVersion > binaryMajor {
 		return true, fmt.Sprintf(
 			"chain app version %d at height %d exceeds --binary era (v%d)",
-			chainAppVersion,
+			appVersion,
 			height,
 			binaryMajor,
 		), nil
@@ -277,7 +281,7 @@ func (app *CosmosApp) shouldUseUpgradeBinaryForContinuation(continuationHeight i
 
 	return false, fmt.Sprintf(
 		"chain app version %d at height %d matches --binary era (v%d)",
-		chainAppVersion,
+		appVersion,
 		height,
 		binaryMajor,
 	), nil
